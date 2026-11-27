@@ -8,7 +8,7 @@ import type { BgRegistry } from "./registry.ts";
 import { findJob, sweepNotifiedTerminal } from "./registry.ts";
 import {
     isTerminalStatus,
-    TASK_OUTPUT_TAIL_CHARS,
+    TASK_OUTPUT_TAIL_BYTES,
     SIGTERM_GRACE_MS,
     type BgJob,
 } from "./types.ts";
@@ -34,7 +34,7 @@ function latchTerminalOutcome(reg: BgRegistry, job: BgJob): void {
 }
 
 function jobOutputText(job: BgJob): string {
-    const tail = stripAnsi(readBoundedTail(job.logPath, TASK_OUTPUT_TAIL_CHARS));
+    const tail = stripAnsi(readBoundedTail(job.logPath, TASK_OUTPUT_TAIL_BYTES));
     return [
         ...jobMetaLines(job),
         "",

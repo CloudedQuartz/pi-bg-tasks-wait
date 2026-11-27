@@ -18,7 +18,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
     DELIVER_STEER,
     EVENT,
-    NOTIFY_TAIL_CHARS,
+    NOTIFY_TAIL_BYTES,
     type BgJob,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
@@ -57,7 +57,7 @@ export function buildTaskNotification(args: {
     summary: string;
 }): string {
     const { job, status } = args;
-    const tail = stripAnsi(readBoundedTail(job.logPath, NOTIFY_TAIL_CHARS)).trim();
+    const tail = stripAnsi(readBoundedTail(job.logPath, NOTIFY_TAIL_BYTES)).trim();
     const lines = [
         "<task-notification>",
         `<task_id>${escapeXml(job.id)}</task_id>`,

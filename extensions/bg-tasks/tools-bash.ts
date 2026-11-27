@@ -25,7 +25,7 @@ import {
 } from "./registry.ts";
 import {
     DEFAULT_TIMEOUT_MS,
-    OUTPUT_PREVIEW_CHARS,
+    OUTPUT_PREVIEW_BYTES,
     QUICK_COMPLETION_MS,
     type BackgroundReason,
     type ForegroundSlot,
@@ -228,7 +228,7 @@ async function runForeground(args: {
     // Foreground completion (quick or normal): read output, surface errors.
     // Registry teardown happens in `finally` so no exit path can strand the job.
     const finishForeground = (exit: SpawnExit): AgentToolResult<undefined> => {
-        const output = readBoundedTail(job.logPath, OUTPUT_PREVIEW_CHARS);
+        const output = readBoundedTail(job.logPath, OUTPUT_PREVIEW_BYTES);
         // A signal death (e.g. Esc-cancel killed the process group) is a
         // deliberate cancel, not a command failure — never an error result.
         if (exit.signal === null && exit.code !== 0) {
