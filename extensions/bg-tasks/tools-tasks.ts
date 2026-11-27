@@ -12,7 +12,7 @@ import {
     SIGTERM_GRACE_MS,
     type BgJob,
 } from "./types.ts";
-import { terminateJobSilently } from "./lifecycle.ts";
+import { ensureCompletionPromise, terminateJobSilently } from "./lifecycle.ts";
 import { markNotified } from "./notify.ts";
 import { formatJobList, renderStatusPill } from "./ui.ts";
 import { stripAnsi } from "./output.ts";
@@ -33,6 +33,50 @@ function latchTerminalOutcome(reg: BgRegistry, job: BgJob): void {
     sweepNotifiedTerminal(reg);
 }
 
+function jobOutputText(job: BgJob): string {
+    const tail = stripAnsi(readLogTail(job, TASK_OUTPUT_TAIL_CHARS));
+    return [
+        ...jobMetaLines(job),
+        "",
+        "--- output tail (last 32 KiB) ---",
+        tail,
+        "",
+        `Full log: ${job.logPath} (use the Read tool with offset/limit to page through it)`,
+    ].join("\n");
+}
+
+async function waitForJob(job: BgJob, timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<void> {
+    ensureCompletionPromise(job);
+    const done = job.donePromise!;
+    if (timeoutMs === undefined && signal === undefined) {
+        await done;
+        return;
+    }
+    if (signal?.aborted) throw signal.reason ?? new Error("Wait aborted");
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+        const waits: Promise<void>[] = [done];
+        if (timeoutMs !== undefined) {
+            waits.push(new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, timeoutMs);
+                timer.unref();
+            }));
+        }
+        if (signal) {
+            waits.push(new Promise<void>((_resolve, reject) => {
+                onAbort = () => reject(signal.reason ?? new Error("Wait aborted"));
+                signal.addEventListener("abort", onAbort, { once: true });
+            }));
+        }
+        await Promise.race(waits);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+}
+
 function jobMetaLines(job: BgJob): string[] {
     const lines = [
         `Task: ${job.id}`,
@@ -44,7 +88,7 @@ function jobMetaLines(job: BgJob): string[] {
     return lines;
 }
 
-/** Register bg_list / bg_output / bg_stop. */
+/** Register bg_list / bg_output / bg_wait / bg_stop. */
 export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
     pi.registerTool({
         name: "bg_list",
@@ -86,16 +130,60 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             latchTerminalOutcome(reg, job);
             if (ctx) renderStatusPill(reg, ctx);
 
-            const tail = stripAnsi(readLogTail(job, TASK_OUTPUT_TAIL_CHARS));
+            return textResult(jobOutputText(job));
+        },
+    });
+
+    pi.registerTool({
+        name: "bg_wait",
+        label: "Background Task Wait",
+        description:
+            "Wait inside one tool call until a background task finishes. Waits indefinitely by default; " +
+            "an optional timeout returns while the task keeps running. Aborting the wait never kills the task.",
+        promptSnippet: "Wait for a background task without polling or an extra notification turn",
+        promptGuidelines: [
+            "Use bg_wait when the task result is required before the next action; omit timeout_ms to wait until completion.",
+            "If the wait times out or is aborted, the task keeps running and its normal completion notification remains armed.",
+        ],
+        parameters: Type.Object({
+            task_id: Type.String({ description: "Task ID (from bash run_in_background or bg_list)" }),
+            timeout_ms: Type.Optional(
+                Type.Integer({ minimum: 0, description: "Optional wait budget in milliseconds; omitted means wait indefinitely" })
+            ),
+        }),
+
+        async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+            const { task_id: taskId, timeout_ms: timeoutMs } = params as { task_id: string; timeout_ms?: number };
+            const job = findJob(reg, taskId);
+            if (!job) {
+                throw new Error(
+                    `Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`
+                );
+            }
+            if (isTerminalStatus(job.status)) {
+                latchTerminalOutcome(reg, job);
+                if (ctx) renderStatusPill(reg, ctx);
+                return textResult(jobOutputText(job));
+            }
+
+            job.waiters = (job.waiters ?? 0) + 1;
+            try {
+                await waitForJob(job, timeoutMs, signal);
+            } catch (error) {
+                // Completion can win the race with an abort. In that case the result is
+                // already available; return it instead of throwing and swallowing the event.
+                if (!isTerminalStatus(job.status)) throw error;
+            } finally {
+                job.waiters = Math.max(0, (job.waiters ?? 1) - 1);
+                // If completion won the race with timeout/abort, this tool result is the
+                // sole announcement. Otherwise the notifier remains armed for later.
+                latchTerminalOutcome(reg, job);
+                if (ctx) renderStatusPill(reg, ctx);
+            }
+
+            if (isTerminalStatus(job.status)) return textResult(jobOutputText(job));
             return textResult(
-                [
-                    ...jobMetaLines(job),
-                    "",
-                    "--- output tail (last 32 KiB) ---",
-                    tail,
-                    "",
-                    `Full log: ${job.logPath} (use the Read tool with offset/limit to page through it)`,
-                ].join("\n")
+                [...jobMetaLines(job), "", `Wait timed out after ${timeoutMs}ms; task is still running.`].join("\n")
             );
         },
     });

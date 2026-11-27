@@ -61,6 +61,8 @@ export interface BgJob {
     exit?: Promise<SpawnExit>;
     donePromise?: Promise<void>;
     resolveDone?: () => void;
+    /** Active bg_wait callers. A terminal event belongs to these callers while nonzero. */
+    waiters?: number;
     /** Exactly-once latch for the terminal <task-notification>. Set BEFORE
      *  the notification send, before a deliberate kill, and when the agent
      *  reads the outcome via bg_output/bg_stop — any path that already

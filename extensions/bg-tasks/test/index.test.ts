@@ -40,7 +40,7 @@ interface CapturedTool {
     ) => Promise<{ content: { type: "text"; text: string }[] }>;
 }
 
-type SessionHandler = (event: { reason?: string }, ctx: unknown) => Promise<void>;
+type SessionHandler = (event: { reason?: string; streamingBehavior?: string }, ctx: unknown) => Promise<void>;
 type ShortcutHandler = (ctx: unknown) => Promise<void> | void;
 
 function makePi() {
@@ -90,9 +90,9 @@ function startExtension() {
 }
 
 void describe("registration surface", () => {
-    void it("registers the bash override, three task tools, shortcut, commands, renderer", () => {
+    void it("registers the bash override, four task tools, shortcut, commands, renderer", () => {
         const h = startExtension();
-        assert.deepEqual([...h.tools.keys()].sort(), ["bash", "bg_list", "bg_output", "bg_stop"]);
+        assert.deepEqual([...h.tools.keys()].sort(), ["bash", "bg_list", "bg_output", "bg_stop", "bg_wait"]);
         assert.ok(h.shortcuts.has("ctrl+shift+b"), "Ctrl+Shift+B (Ctrl+B is pi's cursor-left)");
         assert.ok(h.commands.has("bg"));
         assert.ok(h.commands.has("bg-tasks"));
@@ -137,6 +137,145 @@ void describe("bash run_in_background → completion notification", () => {
             uiCtx
         );
         assert.ok(out.content[0].text.includes("hello-bg"));
+    });
+});
+
+void describe("bg_wait", () => {
+    void it("waits indefinitely, returns output, and suppresses the duplicate notification", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const started = await h.tools.get("bash")!.execute(
+            "tc-wait-1",
+            { command: "sleep 0.2; echo wait-ok", run_in_background: true },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
+        assert.ok(id);
+
+        const waited = await h.tools.get("bg_wait")!.execute(
+            "tc-wait-2",
+            { task_id: id },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        assert.ok(waited.content[0].text.includes("Status: completed"));
+        assert.ok(waited.content[0].text.includes("exit code 0"));
+        assert.ok(waited.content[0].text.includes("wait-ok"));
+        await sleep(300);
+        assert.equal(h.messages.length, 0, "the wait result is the sole completion announcement");
+    });
+
+    void it("returns immediately for an already-finished task", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const started = await h.tools.get("bash")!.execute(
+            "tc-wait-3",
+            { command: "echo already-done", run_in_background: true },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
+        assert.ok(id);
+        await sleep(300);
+        assert.equal(h.messages.length, 1);
+
+        const waited = await h.tools.get("bg_wait")!.execute(
+            "tc-wait-4",
+            { task_id: id },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        assert.ok(waited.content[0].text.includes("already-done"));
+        assert.equal(h.messages.length, 1, "reading a terminal task does not notify twice");
+    });
+
+    void it("times out without killing the task and leaves its notification armed", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const started = await h.tools.get("bash")!.execute(
+            "tc-wait-5",
+            { command: "sleep 0.3; echo after-timeout", run_in_background: true },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
+        assert.ok(id);
+
+        const waited = await h.tools.get("bg_wait")!.execute(
+            "tc-wait-6",
+            { task_id: id, timeout_ms: 20 },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        assert.ok(waited.content[0].text.includes("Status: running"));
+        assert.ok(waited.content[0].text.includes("Wait timed out after 20ms"));
+        await sleep(500);
+        assert.equal(h.messages.length, 1, "normal completion notification still fires");
+        assert.ok(h.messages[0].content.includes("after-timeout"));
+    });
+
+    void it("abort detaches without killing the task and re-arms notification", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const started = await h.tools.get("bash")!.execute(
+            "tc-wait-7",
+            { command: "sleep 0.3; echo after-abort", run_in_background: true },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
+        assert.ok(id);
+        const controller = new AbortController();
+        const pending = h.tools.get("bg_wait")!.execute(
+            "tc-wait-8",
+            { task_id: id },
+            controller.signal,
+            undefined,
+            uiCtx
+        );
+        setTimeout(() => controller.abort(new Error("audit abort")), 20);
+        await assert.rejects(pending, /audit abort/);
+        await sleep(500);
+        assert.equal(h.messages.length, 1, "completion notification fires after detach");
+        assert.ok(h.messages[0].content.includes("after-abort"));
+    });
+
+    void it("supports concurrent waiters without duplicate notifications", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const started = await h.tools.get("bash")!.execute(
+            "tc-wait-9",
+            { command: "sleep 0.2; echo shared-wait", run_in_background: true },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
+        assert.ok(id);
+        const results = await Promise.all([
+            h.tools.get("bg_wait")!.execute("tc-wait-10", { task_id: id }, undefined, undefined, uiCtx),
+            h.tools.get("bg_wait")!.execute("tc-wait-11", { task_id: id }, undefined, undefined, uiCtx),
+        ]);
+        assert.equal(results.length, 2);
+        assert.ok(results.every((result) => result.content[0].text.includes("shared-wait")));
+        await sleep(300);
+        assert.equal(h.messages.length, 0);
+    });
+
+    void it("rejects unknown task ids", async () => {
+        const h = startExtension();
+        await assert.rejects(
+            h.tools.get("bg_wait")!.execute("tc-wait-12", { task_id: "bash-missing1" }, undefined, undefined, uiCtx),
+            /Unknown task/
+        );
     });
 });
 

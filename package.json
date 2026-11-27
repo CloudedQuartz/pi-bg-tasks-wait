@@ -1,7 +1,8 @@
 {
-  "name": "pi-bg-tasks",
-  "version": "0.1.4",
-  "description": "Lightweight background bash tasks for pi — run_in_background, auto-background at timeout, Ctrl+Shift+B, completion notifications, zero-dependency core",
+  "name": "pi-bg-tasks-wait",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Lightweight background bash tasks for pi with a blocking bg_wait tool — run_in_background, auto-background, completion notifications, and no polling loops",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -21,13 +22,15 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
   },
+  "scripts": {
+    "test": "node --experimental-strip-types --test 'extensions/bg-tasks/test/*.test.ts'"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cyzlmh/pi-extensions.git",
-    "directory": "pi-bg-tasks"
+    "url": "git+https://github.com/CloudedQuartz/pi-bg-tasks-wait.git"
   },
   "bugs": {
-    "url": "https://github.com/cyzlmh/pi-extensions/issues"
+    "url": "https://github.com/CloudedQuartz/pi-bg-tasks-wait/issues"
   },
-  "homepage": "https://github.com/cyzlmh/pi-extensions/tree/main/pi-bg-tasks"
+  "homepage": "https://github.com/CloudedQuartz/pi-bg-tasks-wait#readme"
 }

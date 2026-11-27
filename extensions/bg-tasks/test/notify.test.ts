@@ -155,6 +155,21 @@ void describe("sendTaskNotification — exactly-once", () => {
         assert.equal(reg.completedCount, 1);
     });
 
+    void it("an actively waited job is not notified or evicted", () => {
+        const { reg, pi, messages } = harness();
+        const job = mkJob({ id: "bash-wait0001", logPath: "/nope.log", waiters: 1 });
+        add(reg, job);
+
+        assert.equal(sendTaskNotification({ reg, pi: pi as never, job }), false);
+        assert.equal(messages.length, 0);
+        assert.equal(job.notified, undefined, "wait ownership does not consume the notification latch");
+        assert.equal(reg.jobs.has(job.id), true, "the waiter still needs the live job");
+
+        job.waiters = 0;
+        assert.equal(sendTaskNotification({ reg, pi: pi as never, job }), true);
+        assert.equal(messages.length, 1, "notification is armed again after the last waiter leaves");
+    });
+
     void it("latches: a second send is a no-op", () => {
         const { reg, pi, messages } = harness();
         const job = mkJob({ logPath: "/nope.log" });

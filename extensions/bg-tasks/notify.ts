@@ -113,7 +113,7 @@ export function sendTaskNotification(args: {
     job: BgJob;
 }): boolean {
     const { reg, pi, job } = args;
-    if (job.notified) return false;
+    if (job.notified || (job.waiters ?? 0) > 0) return false;
     job.notified = true;
     const status = job.status as TerminalStatus;
     const summary = completionSummary(job, status);

@@ -1,9 +1,9 @@
 /**
  * bg-tasks — background bash tasks for pi.
  *
- * Registers four tools:
+ * Registers five tools:
  *   - bash (override — adds run_in_background, auto-backgrounds at timeout)
- *   - bg_list / bg_output / bg_stop
+ *   - bg_list / bg_output / bg_wait / bg_stop
  *
  * Plus the Ctrl+Shift+B shortcut, /bg and /bg-tasks commands, the
  * <task-notification> message renderer, the steer auto-background hook,

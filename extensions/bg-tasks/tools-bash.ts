@@ -79,8 +79,8 @@ function textBlock(s: string): { type: "text"; text: string } {
 /** Appended to every backgrounded result so the model doesn't immediately
  *  start polling the task it just handed off (kimi-style next_step hint). */
 const NO_WAIT_HINT =
-    "next_step: You will be automatically notified when it completes — " +
-    "do NOT wait, poll, or call bg_output to wait on it; continue with your current work.";
+    "next_step: Continue independent work, or use bg_wait if you need this task's result before continuing. " +
+    "Otherwise you will be automatically notified when it completes — do not poll or use bg_output as a wait loop.";
 
 /** Register the overridden `bash` tool. The original definition is spread so
  *  the override inherits pi's native renderCall/renderResult. */
@@ -100,7 +100,7 @@ export function registerBashTool(
             "Run shell commands; long-running commands auto-background, or use run_in_background=true",
         promptGuidelines: [
             "Use bash with run_in_background=true when a command is expected to run for a long time (dev servers, watchers, long builds).",
-            "After starting a background command, do NOT wait on it or poll its output — you will be automatically notified when it completes; continue with other work or return control to the user.",
+            "After starting a background command, continue independent work or use bg_wait when its result is required before the next action; otherwise rely on the completion notification instead of polling.",
             "Never block the turn with a bare `sleep N` or a long foreground polling loop. If a readiness gate is truly unavoidable (e.g. wait for a server to print READY before running tests), use a bounded foreground poll with a short timeout (e.g. `timeout 30 bash -c 'until grep -q READY log; do sleep 0.5; done'`) — it auto-backgrounds at the timeout and you will be notified.",
             "Check background task status with bg_list; read a task's output with bg_output (a non-blocking snapshot); stop one with bg_stop.",
         ],
