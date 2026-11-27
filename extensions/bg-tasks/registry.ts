@@ -18,7 +18,6 @@ import {
     type BgJob,
     type ForegroundSlot,
 } from "./types.ts";
-import { readBoundedTail } from "./output.ts";
 
 /** One registry per session, threaded through every tool and helper. */
 export class BgRegistry {
@@ -89,14 +88,9 @@ export function createRunningJob(args: {
 // --- Registry mutations --------------------------------------------------
 
 /** Record that a job has started (lifetime counter). */
-export function markStarted(reg: BgRegistry): void {
-    reg.totalStarted++;
-}
-
-/** Add a brand-new running job and count it as started. */
 export function add(reg: BgRegistry, job: BgJob): BgJob {
     reg.jobs.set(job.id, job);
-    markStarted(reg);
+    reg.totalStarted++;
     return job;
 }
 
@@ -140,11 +134,6 @@ export function sweepNotifiedTerminal(reg: BgRegistry): void {
     for (const job of [...reg.jobs.values()]) {
         if (isTerminalStatus(job.status) && job.notified) forget(reg, job);
     }
-}
-
-/** Read only the tail of a job's log file — O(maxChars) even for large files. */
-export function readLogTail(job: BgJob, maxChars: number): string {
-    return readBoundedTail(job.logPath, maxChars);
 }
 
 // --- Stale-log sweep -----------------------------------------------------

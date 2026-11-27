@@ -22,7 +22,6 @@ import {
     createRunningJob,
     logPathFor,
     newJobId,
-    readLogTail,
 } from "./registry.ts";
 import {
     DEFAULT_TIMEOUT_MS,
@@ -34,11 +33,10 @@ import {
     type UiContext,
 } from "./types.ts";
 import { spawnWithFileOutput, killProcessTree } from "./spawn.ts";
-import { streamLog } from "./output.ts";
+import { streamLog, readBoundedTail } from "./output.ts";
 import { showBackgroundHint, clearBackgroundHint } from "./ui.ts";
 import {
     assertJobSlot,
-    isBlankCommand,
     promoteToBackground,
     requireExistingCwd,
     startBackgroundJob,
@@ -110,7 +108,7 @@ export function registerBashTool(
             const p = params as BashParams;
             const bashCtx = ctx as BashCtx;
 
-            if (isBlankCommand(p.command)) throw new Error("Command is empty.");
+            if (!p.command.trim()) throw new Error("Command is empty.");
             requireExistingCwd(bashCtx.cwd);
             assertJobSlot(reg);
 
@@ -230,7 +228,7 @@ async function runForeground(args: {
     // Foreground completion (quick or normal): read output, surface errors.
     // Registry teardown happens in `finally` so no exit path can strand the job.
     const finishForeground = (exit: SpawnExit): AgentToolResult<undefined> => {
-        const output = readLogTail(job, OUTPUT_PREVIEW_CHARS);
+        const output = readBoundedTail(job.logPath, OUTPUT_PREVIEW_CHARS);
         // A signal death (e.g. Esc-cancel killed the process group) is a
         // deliberate cancel, not a command failure — never an error result.
         if (exit.signal === null && exit.code !== 0) {
