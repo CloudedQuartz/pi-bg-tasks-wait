@@ -46,8 +46,8 @@ export default function (pi: ExtensionAPI): void {
     pi.on("input", (event) => {
         if (event.streamingBehavior !== "steer") return;
         if (reg.foreground.size === 0) return;
-        for (const slot of reg.foreground.values()) {
-            slot.requestPause("steer");
+        for (const pause of reg.foreground.values()) {
+            pause("steer");
         }
         reg.foreground.clear();
     });

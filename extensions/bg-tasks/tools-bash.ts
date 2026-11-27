@@ -23,7 +23,6 @@ import {
     HINT_DELAY_MS,
     LOG_DIR,
     type BackgroundReason,
-    type ForegroundSlot,
     type SpawnExit,
 } from "./types.ts";
 import { assertJobSlot, promoteToBackground, startBackgroundJob } from "./lifecycle.ts";
@@ -214,7 +213,7 @@ async function runForeground(args: {
         pauseRequested = true;
         pauseResolve?.(reason);
     };
-    reg.foreground.set(toolCallId, { requestPause } satisfies ForegroundSlot);
+    reg.foreground.set(toolCallId, requestPause);
 
     const onTurnAbort = () => { if (!pauseRequested) job.abortController.abort(); };
     if (signal?.aborted) onTurnAbort();

@@ -9,7 +9,6 @@ import {
     MAX_CONCURRENT_JOBS,
     type BgJob,
     type JobStatus,
-    type SpawnExit,
     type UiContext,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
@@ -127,29 +126,18 @@ export function statusFromExit(
 /** Create a job's donePromise (bg_wait awaits it). Idempotent. */
 export function ensureCompletionPromise(job: BgJob): void {
     if (job.donePromise) return;
-    let resolveDone: (() => void) | undefined;
-    job.donePromise = new Promise<void>((resolve) => {
-        resolveDone = resolve;
-    });
-    job.resolveDone = resolveDone;
+    const deferred = Promise.withResolvers<void>();
+    job.donePromise = deferred.promise;
+    job.resolveDone = deferred.resolve;
 }
 
 // --- Stop path -------------------------------------------------------------
 
-/** Cancel through Pi's native process backend and wait for actual exit. */
-export function terminateJob(job: BgJob, reason?: string): Promise<void> {
-    if (reason && !job.stopReason) job.stopReason = reason;
-    job.abortController.abort();
-    return job.exit.then(() => undefined);
-}
-
-/**
- * Cancel quietly. The notified latch suppresses the exit notification; the
- * terminal state is recorded only after Pi confirms process exit.
- */
 export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: string): Promise<void> {
     markNotified(job);
-    const exit = terminateJob(job, reason);
+    if (reason && !job.stopReason) job.stopReason = reason;
+    job.abortController.abort();
+    const exit = job.exit.then(() => undefined);
     void exit.then(() => {
         if (!isTerminalStatus(job.status)) markTerminal(job, "killed");
         forget(reg, job);

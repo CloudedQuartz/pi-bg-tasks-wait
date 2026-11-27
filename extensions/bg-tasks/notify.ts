@@ -16,8 +16,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-    DELIVER_STEER,
-    EVENT,
+    TASK_NOTIFICATION,
     NOTIFY_TAIL_BYTES,
     type BgJob,
     type JobStatus,
@@ -120,7 +119,7 @@ export function sendTaskNotification(args: {
     try {
         pi.sendMessage(
             {
-                customType: EVENT.taskNotification,
+                customType: TASK_NOTIFICATION,
                 content: buildTaskNotification({ job, status, summary }),
                 display: true,
                 details: {
@@ -130,7 +129,7 @@ export function sendTaskNotification(args: {
                     outputFile: job.logPath,
                 },
             },
-            DELIVER_STEER
+            { deliverAs: "steer", triggerTurn: true }
         );
     } catch (err) {
         console.error("[bg-tasks] task notification failed:", err);

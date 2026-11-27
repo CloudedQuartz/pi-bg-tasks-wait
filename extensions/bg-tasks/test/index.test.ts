@@ -9,7 +9,7 @@ import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import extension from "../index.ts";
-import { EVENT } from "../types.ts";
+import { TASK_NOTIFICATION } from "../types.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -104,7 +104,7 @@ void describe("registration surface", () => {
         assert.ok(h.shortcuts.has("ctrl+shift+b"), "Ctrl+Shift+B (Ctrl+B is pi's cursor-left)");
         assert.ok(h.commands.has("bg"));
         assert.ok(h.commands.has("bg-tasks"));
-        assert.ok(h.renderers.has(EVENT.taskNotification));
+        assert.ok(h.renderers.has(TASK_NOTIFICATION));
         assert.ok(h.handlers.has("session_start"));
         assert.ok(h.handlers.has("session_shutdown"));
     });
@@ -128,7 +128,7 @@ void describe("bash run_in_background → completion notification", () => {
 
         await sleep(500); // let the exit handler fire
 
-        const notifications = h.messages.filter((m) => m.customType === EVENT.taskNotification);
+        const notifications = h.messages.filter((m) => m.customType === TASK_NOTIFICATION);
         assert.equal(notifications.length, 1, "exactly one completion notification");
         assert.ok(notifications[0].content.includes(`<task_id>${id}</task_id>`));
         assert.ok(notifications[0].content.includes("<status>completed</status>"));
@@ -373,7 +373,7 @@ void describe("foreground bash", () => {
         );
         assert.ok(stopped.content[0].text.includes("stopped"));
         assert.equal(
-            h.messages.filter((m) => m.customType === EVENT.taskNotification).length,
+            h.messages.filter((m) => m.customType === TASK_NOTIFICATION).length,
             0,
             "a deliberate stop sends no notification"
         );
@@ -450,7 +450,7 @@ void describe("session_shutdown", () => {
 
         assert.equal(liveMarkedProcesses(), 0, "no orphaned process survives");
         assert.equal(
-            h.messages.filter((m) => m.customType === EVENT.taskNotification).length,
+            h.messages.filter((m) => m.customType === TASK_NOTIFICATION).length,
             0,
             "silent kill — no <task-notification> on the way out"
         );
