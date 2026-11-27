@@ -16,6 +16,12 @@ import { markNotified } from "./notify.ts";
 import { formatJobList, renderStatusPill } from "./ui.ts";
 import { readBoundedTail, stripAnsi } from "./output.ts";
 
+function requireJob(reg: BgRegistry, taskId: string): BgJob {
+    const job = findJob(reg, taskId);
+    if (!job) throw new Error(`Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`);
+    return job;
+}
+
 function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
     return { content: [{ type: "text", text }], details: undefined };
 }
@@ -41,8 +47,7 @@ function jobOutputText(job: BgJob): string {
 }
 
 async function waitForJob(job: BgJob, timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<void> {
-    ensureCompletionPromise(job);
-    const done = job.donePromise!;
+    const done = ensureCompletionPromise(job);
     if (timeoutMs === undefined && signal === undefined) {
         await done;
         return;
@@ -117,12 +122,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
 
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const { task_id: taskId } = params as { task_id: string };
-            const job = findJob(reg, taskId);
-            if (!job) {
-                throw new Error(
-                    `Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`
-                );
-            }
+            const job = requireJob(reg, taskId);
             latchTerminalOutcome(reg, job);
             if (ctx) renderStatusPill(reg, ctx);
 
@@ -150,12 +150,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
 
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
             const { task_id: taskId, timeout_ms: timeoutMs } = params as { task_id: string; timeout_ms?: number };
-            const job = findJob(reg, taskId);
-            if (!job) {
-                throw new Error(
-                    `Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`
-                );
-            }
+            const job = requireJob(reg, taskId);
             if (isTerminalStatus(job.status)) {
                 latchTerminalOutcome(reg, job);
                 if (ctx) renderStatusPill(reg, ctx);
@@ -199,12 +194,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
 
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const { task_id: taskId, reason } = params as { task_id: string; reason?: string };
-            const job = findJob(reg, taskId);
-            if (!job) {
-                throw new Error(
-                    `Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`
-                );
-            }
+            const job = requireJob(reg, taskId);
 
             if (isTerminalStatus(job.status)) {
                 latchTerminalOutcome(reg, job);
@@ -214,10 +204,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
                 );
             }
 
-            // Latch BEFORE the kill so the exit handler's notification is
-            // suppressed — a deliberate stop is intentional cleanup the agent
-            // already knows about. markTerminal flips the status
-            // synchronously; the kill promise tracks the actual death.
+            // Latch before cancellation so the exit handler stays silent.
             const kill = terminateJobSilently(reg, job, reason);
             await kill;
 

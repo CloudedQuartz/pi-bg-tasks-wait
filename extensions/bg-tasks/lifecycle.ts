@@ -124,11 +124,12 @@ export function statusFromExit(
 }
 
 /** Create a job's donePromise (bg_wait awaits it). Idempotent. */
-export function ensureCompletionPromise(job: BgJob): void {
-    if (job.donePromise) return;
+export function ensureCompletionPromise(job: BgJob): Promise<void> {
+    if (job.donePromise) return job.donePromise;
     const deferred = Promise.withResolvers<void>();
     job.donePromise = deferred.promise;
     job.resolveDone = deferred.resolve;
+    return deferred.promise;
 }
 
 // --- Stop path -------------------------------------------------------------

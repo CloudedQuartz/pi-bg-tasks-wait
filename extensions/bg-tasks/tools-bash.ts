@@ -120,12 +120,12 @@ function startExecution(args: {
     ctx: ExtensionToolContext;
     reg: BgRegistry;
     pi: ExtensionAPI;
-    nativeOperations: BashOperations;
-    settings: ReturnType<ExtensionAPI["getSettings"]>;
     isBackgrounded: boolean;
     onUpdate?: AgentToolUpdateCallback;
 }) {
-    const { toolCallId, command, displayCommand, name, ctx, reg, pi, nativeOperations, settings, isBackgrounded, onUpdate } = args;
+    const { toolCallId, command, displayCommand, name, ctx, reg, pi, isBackgrounded, onUpdate } = args;
+    const settings = pi.getSettings();
+    const nativeOperations = createLocalBashOperations({ shellPath: settings.shellPath });
     const id = newJobId(reg);
     const logPath = logPathFor(id);
     mkdirSync(LOG_DIR, { recursive: true });
@@ -197,16 +197,13 @@ async function runForeground(args: {
     pi: ExtensionAPI;
 }) {
     const { toolCallId, command, displayCommand, name, timeoutMs, signal, onUpdate, ctx, reg, pi } = args;
-    const settings = pi.getSettings();
-    const nativeOperations = createLocalBashOperations({ shellPath: settings.shellPath });
     const { job, execution } = startExecution({
-        toolCallId, command, displayCommand, name, ctx, reg, pi, nativeOperations, settings,
+        toolCallId, command, displayCommand, name, ctx, reg, pi,
         isBackgrounded: false,
         onUpdate,
     });
 
     let pauseRequested = false;
-    let handedToBackground = false;
     let pauseResolve: ((reason: BackgroundReason) => void) | undefined;
     const pausePromise = new Promise<BackgroundReason>((resolve) => { pauseResolve = resolve; });
     const requestPause = (reason: BackgroundReason) => {
@@ -234,9 +231,9 @@ async function runForeground(args: {
             execution.then((result) => ({ kind: "completed" as const, result })),
             pausePromise.then((reason) => ({ kind: "background" as const, reason })),
         ]);
-        if (race.kind === "completed" || job.status !== "running") return race.kind === "completed" ? race.result : await execution;
+        if (race.kind === "completed") return race.result;
+        if (job.status !== "running") return execution;
 
-        handedToBackground = true;
         signal?.removeEventListener("abort", onTurnAbort);
         promoteToBackground({ reg, ctx, job, toolCallId });
         void execution.catch(() => {});
@@ -247,7 +244,7 @@ async function runForeground(args: {
         signal?.removeEventListener("abort", onTurnAbort);
         if (hintShown) clearBackgroundHint(ctx);
         reg.foreground.delete(toolCallId);
-        if (!handedToBackground) {
+        if (!job.isBackgrounded) {
             reg.jobs.delete(job.id);
             try { unlinkSync(job.logPath); } catch { /* best-effort */ }
         }
@@ -264,10 +261,8 @@ function startBackground(args: {
     pi: ExtensionAPI;
 }) {
     const { toolCallId, command, displayCommand, name, ctx, reg, pi } = args;
-    const settings = pi.getSettings();
-    const nativeOperations = createLocalBashOperations({ shellPath: settings.shellPath });
     const { job, execution } = startExecution({
-        toolCallId, command, displayCommand, name, ctx, reg, pi, nativeOperations, settings,
+        toolCallId, command, displayCommand, name, ctx, reg, pi,
         isBackgrounded: true,
     });
     void execution.catch(() => {});

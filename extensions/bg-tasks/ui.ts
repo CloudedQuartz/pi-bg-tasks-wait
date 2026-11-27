@@ -10,6 +10,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { BgRegistry } from "./registry.ts";
+import { pauseForeground } from "./registry.ts";
 import { isTerminalStatus, type BgJob, type UiContext } from "./types.ts";
 import { readLastLine } from "./output.ts";
 
@@ -89,14 +90,10 @@ export function renderStatusPill(reg: BgRegistry, ctx: UiContext): void {
  * message drains at the natural turn boundary.
  */
 export function backgroundActiveForeground(reg: BgRegistry, ctx: UiContext): boolean {
-    if (reg.foreground.size === 0) {
+    if (!pauseForeground(reg, "manual")) {
         ctx.ui.notify("No running foreground process to background.", "warning");
         return false;
     }
-    for (const pause of reg.foreground.values()) {
-        pause("manual");
-    }
-    reg.foreground.clear();
     ctx.ui.notify("▶ Backgrounded — continuing.", "info");
     return true;
 }
@@ -129,7 +126,7 @@ export function formatJobLine(job: BgJob): string {
 export function formatJobList(reg: BgRegistry): string {
     const running = [...reg.jobs.values()].filter((j) => !isTerminalStatus(j.status));
     const terminalInMap = [...reg.jobs.values()].filter((j) => isTerminalStatus(j.status));
-    const recent = [...terminalInMap, ...reg.recentTerminal].slice(-10).reverse();
+    const recent = [...terminalInMap, ...reg.recentTerminal].slice(-10).toReversed();
 
     const lines: string[] = [];
     if (running.length === 0 && recent.length === 0) return "No background jobs";
@@ -178,12 +175,10 @@ export function registerUi(pi: ExtensionAPI, reg: BgRegistry): void {
         const details = message.details as
             | { status?: string; summary?: string }
             | undefined;
-        const colour =
-            details?.status === "completed"
-                ? "success"
-                : details?.status === "failed"
-                  ? "error"
-                  : "warning";
+        let colour: "success" | "error" | "warning";
+        if (details?.status === "completed") colour = "success";
+        else if (details?.status === "failed") colour = "error";
+        else colour = "warning";
         const text = `● ${details?.summary ?? String(message.content)}`;
         return {
             render: (width: number) => [theme.fg(colour, truncateToWidth(text, width))],
