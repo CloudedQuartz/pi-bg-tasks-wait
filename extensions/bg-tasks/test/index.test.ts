@@ -64,7 +64,9 @@ function makePi() {
             renderers.set(customType, renderer);
         },
         on(event: string, handler: SessionHandler) {
-            handlers.set(event, handler);
+            handlers.set(event, event === "session_start"
+                ? (event, ctx) => handler(event, { mode: "tui", ...(ctx as object) })
+                : handler);
         },
         sendMessage(msg: { customType: string; content: string }) {
             messages.push(msg);

@@ -17,7 +17,7 @@ import {
     type UiContext,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
-import { atConcurrencyLimit, forget, markStarted } from "./registry.ts";
+import { atConcurrencyLimit, forget } from "./registry.ts";
 import { killWithGrace } from "./spawn.ts";
 import { markNotified, sendTaskNotification } from "./notify.ts";
 import { renderStatusPill } from "./ui.ts";
@@ -46,8 +46,6 @@ export function startBackgroundJob(args: {
     ctx: UiContext;
     job: BgJob;
     exit: Promise<SpawnExit>;
-    shouldNotify?: boolean;
-    onExit?: (result: SpawnExit) => void;
 }): void {
     const { reg, pi, ctx, job, exit } = args;
     ensureCompletionPromise(job);
@@ -55,7 +53,6 @@ export function startBackgroundJob(args: {
     const stopWatcher = watchOutputCap(job, () => terminateJob(job, "output_limit"));
     void exit.then((result) => {
         stopWatcher();
-        args.onExit?.(result);
         completeJob({
             job,
             code: result.code,
@@ -63,7 +60,6 @@ export function startBackgroundJob(args: {
             reg,
             pi,
             ctx,
-            shouldNotify: args.shouldNotify,
         });
     });
     renderStatusPill(reg, ctx);
@@ -86,7 +82,7 @@ export function promoteToBackground(args: {
     // a backgrounded command can't strand a stale slot.
     reg.foreground.delete(toolCallId);
     job.isBackgrounded = true;
-    markStarted(reg);
+    reg.totalStarted++;
     startBackgroundJob({
         reg,
         pi: args.pi,
@@ -114,17 +110,11 @@ export function completeJob(args: {
     reg: BgRegistry;
     pi: Pick<ExtensionAPI, "sendMessage">;
     ctx: UiContext;
-    shouldNotify?: boolean;
 }): void {
     if (isTerminalStatus(args.job.status)) return;
     const finished = args.job;
     markTerminal(finished, statusFromExit(args.code, args.signal), args.code ?? undefined);
-    if (args.shouldNotify !== false) {
-        sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
-    } else {
-        markNotified(finished);
-        forget(args.reg, finished);
-    }
+    sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
     renderStatusPill(args.reg, args.ctx);
 }
 
@@ -157,7 +147,7 @@ export function statusFromExit(
     return code === 0 ? "completed" : "failed";
 }
 
-/** Create a job's donePromise (bg_stop awaits it). Idempotent. */
+/** Create a job's donePromise (bg_wait awaits it). Idempotent. */
 export function ensureCompletionPromise(job: BgJob): void {
     if (job.donePromise) return;
     let resolveDone: (() => void) | undefined;
@@ -234,18 +224,4 @@ export function requireExistingCwd(cwd: string): void {
     } catch {
         throw new Error(`Working directory does not exist: ${cwd}`);
     }
-}
-
-/** True for whitespace-only commands — bash silently passes them, so reject explicitly. */
-export function isBlankCommand(command: string): boolean {
-    return command.trim().length === 0;
-}
-
-/** Detect whether pi is running non-interactively (print / non-TTY). */
-export function detectNonInteractive(
-    argv: readonly string[],
-    stdinIsTTY: boolean
-): boolean {
-    if (!stdinIsTTY) return true;
-    return argv.includes("-p") || argv.includes("--print");
 }

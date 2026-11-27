@@ -13,7 +13,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { BgRegistry, sweepStaleLogs } from "./registry.ts";
-import { detectNonInteractive, terminateJobSilently } from "./lifecycle.ts";
+import { terminateJobSilently } from "./lifecycle.ts";
 import { registerBashTool } from "./tools-bash.ts";
 import { registerTaskTools } from "./tools-tasks.ts";
 import { registerUi } from "./ui.ts";
@@ -53,11 +53,8 @@ export default function (pi: ExtensionAPI): void {
     });
 
     // ── Session start ─────────────────────────────────────────────
-    pi.on("session_start", async () => {
-        reg.nonInteractive = detectNonInteractive(
-            process.argv,
-            Boolean(process.stdin.isTTY)
-        );
+    pi.on("session_start", (_event, ctx) => {
+        reg.nonInteractive = ctx.mode !== "tui";
         // Housekeeping: drop logs from previous sessions older than 24h.
         sweepStaleLogs();
     });

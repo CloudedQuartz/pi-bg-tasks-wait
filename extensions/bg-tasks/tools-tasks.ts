@@ -5,7 +5,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { BgRegistry } from "./registry.ts";
-import { findJob, readLogTail, sweepNotifiedTerminal } from "./registry.ts";
+import { findJob, sweepNotifiedTerminal } from "./registry.ts";
 import {
     isTerminalStatus,
     TASK_OUTPUT_TAIL_CHARS,
@@ -15,7 +15,7 @@ import {
 import { ensureCompletionPromise, terminateJobSilently } from "./lifecycle.ts";
 import { markNotified } from "./notify.ts";
 import { formatJobList, renderStatusPill } from "./ui.ts";
-import { stripAnsi } from "./output.ts";
+import { readBoundedTail, stripAnsi } from "./output.ts";
 
 function textBlock(s: string): { type: "text"; text: string } {
     return { type: "text" as const, text: s };
@@ -34,7 +34,7 @@ function latchTerminalOutcome(reg: BgRegistry, job: BgJob): void {
 }
 
 function jobOutputText(job: BgJob): string {
-    const tail = stripAnsi(readLogTail(job, TASK_OUTPUT_TAIL_CHARS));
+    const tail = stripAnsi(readBoundedTail(job.logPath, TASK_OUTPUT_TAIL_CHARS));
     return [
         ...jobMetaLines(job),
         "",
