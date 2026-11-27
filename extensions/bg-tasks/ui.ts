@@ -93,8 +93,8 @@ export function backgroundActiveForeground(reg: BgRegistry, ctx: UiContext): boo
         ctx.ui.notify("No running foreground process to background.", "warning");
         return false;
     }
-    for (const slot of reg.foreground.values()) {
-        slot.requestPause("manual");
+    for (const pause of reg.foreground.values()) {
+        pause("manual");
     }
     reg.foreground.clear();
     ctx.ui.notify("▶ Backgrounded — continuing.", "info");

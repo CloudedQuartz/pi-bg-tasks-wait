@@ -11,7 +11,7 @@ import {
     sendTaskNotification,
 } from "../notify.ts";
 import { add, BgRegistry } from "../registry.ts";
-import { EVENT, type BgJob } from "../types.ts";
+import { TASK_NOTIFICATION, type BgJob } from "../types.ts";
 
 interface Captured {
     customType: string;
@@ -147,7 +147,7 @@ void describe("sendTaskNotification — exactly-once", () => {
 
         assert.equal(sent, true);
         assert.equal(messages.length, 1);
-        assert.equal(messages[0].customType, EVENT.taskNotification);
+        assert.equal(messages[0].customType, TASK_NOTIFICATION);
         assert.equal(messages[0].display, true);
         assert.deepEqual(deliverOptions[0], { deliverAs: "steer", triggerTurn: true });
         assert.equal(messages[0].details?.status, "completed");

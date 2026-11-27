@@ -16,12 +16,8 @@ import { markNotified } from "./notify.ts";
 import { formatJobList, renderStatusPill } from "./ui.ts";
 import { readBoundedTail, stripAnsi } from "./output.ts";
 
-function textBlock(s: string): { type: "text"; text: string } {
-    return { type: "text" as const, text: s };
-}
-
 function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
-    return { content: [textBlock(text)], details: undefined };
+    return { content: [{ type: "text", text }], details: undefined };
 }
 
 /** Latch a terminal job's outcome as known (suppresses the
@@ -225,10 +221,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             const kill = terminateJobSilently(reg, job, reason);
             await kill;
 
-            // markTerminal flipped the status synchronously and the awaited
-            // kill ran forget() (its .then was registered first), so the
-            // lifetime counters are current — refresh the pill so a stopped
-            // task leaves the running count immediately.
+            // The native exit promise confirms the process is gone.
             if (ctx) renderStatusPill(reg, ctx);
 
             return textResult(

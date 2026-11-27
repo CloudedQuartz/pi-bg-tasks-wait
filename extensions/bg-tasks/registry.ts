@@ -16,14 +16,14 @@ import {
     RECENT_TERMINAL_KEEP,
     STALE_LOG_MAX_AGE_MS,
     type BgJob,
-    type ForegroundSlot,
+    type BackgroundReason,
     type SpawnExit,
 } from "./types.ts";
 
 /** One registry per session, threaded through every tool and helper. */
 export class BgRegistry {
     jobs = new Map<string, BgJob>();
-    foreground = new Map<string, ForegroundSlot>();
+    foreground = new Map<string, (reason: BackgroundReason) => void>();
 
     /** Terminal jobs kept for bg_list/bg_output after eviction (ring buffer). */
     recentTerminal: BgJob[] = [];
@@ -109,15 +109,14 @@ export function atConcurrencyLimit(reg: BgRegistry): boolean {
  * ring, and update lifetime counters. Returns the removed job (or undefined
  * if it wasn't in the map).
  */
-export function forget(reg: BgRegistry, job: BgJob): BgJob | undefined {
-    if (!reg.jobs.delete(job.id)) return undefined;
+export function forget(reg: BgRegistry, job: BgJob): void {
+    if (!reg.jobs.delete(job.id)) return;
     if (job.status === "completed") reg.completedCount++;
     else reg.failedCount++;
     reg.recentTerminal.push(job);
     if (reg.recentTerminal.length > RECENT_TERMINAL_KEEP) {
         reg.recentTerminal.shift();
     }
-    return job;
 }
 
 /** Look up a job by ID — first the live registry, then the recent-terminal
@@ -138,13 +137,12 @@ export function sweepNotifiedTerminal(reg: BgRegistry): void {
 // --- Stale-log sweep -----------------------------------------------------
 
 /** Delete logs older than 24h. Best-effort; runs on session_start. */
-export function sweepStaleLogs(now = Date.now()): number {
-    let removed = 0;
+export function sweepStaleLogs(now = Date.now()): void {
     let names: string[];
     try {
         names = readdirSync(LOG_DIR);
     } catch {
-        return 0; // no log dir yet
+        return; // no log dir yet
     }
     for (const name of names) {
         if (!name.endsWith(".log")) continue;
@@ -153,11 +151,9 @@ export function sweepStaleLogs(now = Date.now()): number {
             const { mtimeMs } = statSync(path);
             if (now - mtimeMs > STALE_LOG_MAX_AGE_MS) {
                 unlinkSync(path);
-                removed++;
             }
         } catch {
             /* raced with another process — skip */
         }
     }
-    return removed;
 }

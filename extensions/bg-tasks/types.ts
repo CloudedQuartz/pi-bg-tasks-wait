@@ -71,24 +71,7 @@ export interface BgJob {
 
 export type BackgroundReason = "manual" | "timeout" | "steer";
 
-/** Transient handle for an in-flight foreground bash command, keyed by
- *  toolCallId in the registry. Ctrl+Shift+B, the timeout timer, and the
- *  steering-input hook call requestPause to flip the command into the
- *  background. */
-export interface ForegroundSlot {
-    requestPause: (reason: BackgroundReason) => void;
-}
-
-// --- Event types ---
-export const EVENT = {
-    taskNotification: "bg-task-notification",
-} as const;
-
-// --- Deliver options ---
-/** Steer the message into the current/next turn AND wake the agent: pi queues
- *  it while the agent is streaming and delivers it at the next tool-call
- *  boundary, or starts a fresh turn when idle. */
-export const DELIVER_STEER = { deliverAs: "steer", triggerTurn: true } as const;
+export const TASK_NOTIFICATION = "bg-task-notification";
 
 // --- UI context ---
 /** The slice of pi's ExtensionContext the UI helpers need. */
