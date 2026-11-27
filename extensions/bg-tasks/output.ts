@@ -4,6 +4,7 @@
  */
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import { FOREGROUND_TAIL_BYTES } from "./types.ts";
 
 /**
@@ -35,18 +36,12 @@ export function readBoundedTail(logPath: string, maxChars: number): string {
     }
 }
 
-// Terminal escape/control sequences stripped from previews and progress
-// lines, so crafted job output cannot inject escapes into the TUI or the
-// agent's context. The leading ESC is essential - without it these
-// would eat literal `[...]`/`]...` like JSON.
-const ANSI_CSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
-const ANSI_OSC = /\u001b\][\s\S]*?(?:\u0007|\u001b\\)/g;
 // Remaining C0/C1 control chars and DEL (newlines handled by the caller).
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
 /** Strip ANSI escape sequences and control chars from job output. */
 export function stripAnsi(s: string): string {
-    return s.replace(ANSI_CSI, "").replace(ANSI_OSC, "").replace(CONTROL_CHARS, "");
+    return stripVTControlCharacters(s).replace(CONTROL_CHARS, "");
 }
 
 /** The last non-empty line of a log's tail, ANSI-stripped, with `\r`
