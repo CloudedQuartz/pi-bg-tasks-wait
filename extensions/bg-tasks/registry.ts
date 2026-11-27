@@ -8,6 +8,7 @@
 
 import { randomInt } from "node:crypto";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import {
     isTerminalStatus,
     LOG_DIR,
@@ -58,7 +59,7 @@ export function newJobId(reg?: BgRegistry): string {
 }
 
 export function logPathFor(jobId: string): string {
-    return `${LOG_DIR}/${jobId}.log`;
+    return join(LOG_DIR, `${jobId}.log`);
 }
 
 /** Build a fresh running BgJob. Centralizes the job shape so construction
@@ -159,7 +160,7 @@ export function sweepStaleLogs(now = Date.now()): number {
     }
     for (const name of names) {
         if (!name.endsWith(".log")) continue;
-        const path = `${LOG_DIR}/${name}`;
+        const path = join(LOG_DIR, name);
         try {
             const { mtimeMs } = statSync(path);
             if (now - mtimeMs > STALE_LOG_MAX_AGE_MS) {

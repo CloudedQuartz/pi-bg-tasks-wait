@@ -5,6 +5,9 @@
  * from here, and it imports nothing from its siblings.
  */
 
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 // --- Configuration constants ---
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const QUICK_COMPLETION_MS = 2_000;
@@ -27,7 +30,7 @@ export const STALE_LOG_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 
 /** Dedicated log directory. Keeping logs in their own dir (not loose in
  *  /tmp) keeps the stale-log sweep bounded — it lists only our files. */
-export const LOG_DIR = "/tmp/pi-bg-tasks";
+export const LOG_DIR = join(tmpdir(), "pi-bg-tasks");
 
 // --- Domain types ---
 /** "timed_out" is reserved (no producer in v1 — foreground timeouts
