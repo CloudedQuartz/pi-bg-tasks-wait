@@ -12,11 +12,11 @@ import { join } from "node:path";
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const QUICK_COMPLETION_MS = 2_000;
 export const FOREGROUND_TAIL_BYTES = 4_096;
-export const OUTPUT_PREVIEW_CHARS = 12_000;
+export const OUTPUT_PREVIEW_BYTES = 12_000;
 /** Tail preview returned by bg_output (the full log stays on disk). */
-export const TASK_OUTPUT_TAIL_CHARS = 32 * 1024;
+export const TASK_OUTPUT_TAIL_BYTES = 32 * 1024;
 /** Tail preview embedded in the terminal <task-notification>. */
-export const NOTIFY_TAIL_CHARS = 1_000;
+export const NOTIFY_TAIL_BYTES = 1_000;
 /** Hard output ceiling: a job whose log grows past this is killed. */
 export const MAX_LOG_BYTES = 64 * 1024 * 1024;
 /** How often the output-cap watcher stats the log file. */

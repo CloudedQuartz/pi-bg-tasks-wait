@@ -13,7 +13,6 @@ import { SIGTERM_GRACE_MS, type SpawnExit } from "./types.ts";
 
 export interface SpawnResult {
     pid: number;
-    logPath: string;
     exit: Promise<SpawnExit>;
     /**
      * The spawned child handle. Returned REF'D on purpose: a foreground
@@ -70,7 +69,7 @@ export function spawnWithFileOutput(args: {
     }
     const pid = proc.pid;
 
-    return { pid, logPath: args.logPath, exit, proc };
+    return { pid, exit, proc };
 }
 
 /** The log dir is a constant (types.LOG_DIR), so create it once per process

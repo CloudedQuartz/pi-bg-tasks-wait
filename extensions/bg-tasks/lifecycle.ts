@@ -82,7 +82,6 @@ export function promoteToBackground(args: {
     // a backgrounded command can't strand a stale slot.
     reg.foreground.delete(toolCallId);
     job.isBackgrounded = true;
-    reg.totalStarted++;
     startBackgroundJob({
         reg,
         pi: args.pi,

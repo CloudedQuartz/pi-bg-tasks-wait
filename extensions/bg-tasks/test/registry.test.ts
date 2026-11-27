@@ -82,12 +82,12 @@ void describe("forget + recentTerminal ring", () => {
         assert.equal(findJob(reg, jobs[RECENT_TERMINAL_KEEP + 4].id)?.id, jobs[RECENT_TERMINAL_KEEP + 4].id);
     });
 
-    void it("counts killed jobs separately", () => {
+    void it("counts killed jobs as failed", () => {
         const reg = new BgRegistry();
         const job = mkJob({ status: "killed" });
         add(reg, job);
         forget(reg, job);
-        assert.equal(reg.killedCount, 1);
+        assert.equal(reg.failedCount, 1);
         assert.equal(reg.completedCount, 0);
     });
 });

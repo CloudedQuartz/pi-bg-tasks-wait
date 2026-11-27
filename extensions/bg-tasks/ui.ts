@@ -62,7 +62,7 @@ export function renderStatusPill(reg: BgRegistry, ctx: UiContext): void {
         if (!isTerminalStatus(job.status) && job.isBackgrounded) running++;
     }
     const done = reg.completedCount;
-    const failed = reg.failedCount + reg.killedCount;
+    const failed = reg.failedCount;
     if (running === 0 && done === 0 && failed === 0) {
         ctx.ui.setStatus(STATUS_KEY, undefined);
         return;

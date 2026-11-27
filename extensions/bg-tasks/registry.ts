@@ -29,8 +29,6 @@ export class BgRegistry {
 
     completedCount = 0;
     failedCount = 0;
-    killedCount = 0;
-    totalStarted = 0;
 
     nonInteractive = false;
 }
@@ -87,10 +85,9 @@ export function createRunningJob(args: {
 
 // --- Registry mutations --------------------------------------------------
 
-/** Record that a job has started (lifetime counter). */
+/** Add a job to the live registry. */
 export function add(reg: BgRegistry, job: BgJob): BgJob {
     reg.jobs.set(job.id, job);
-    reg.totalStarted++;
     return job;
 }
 
@@ -112,8 +109,7 @@ export function atConcurrencyLimit(reg: BgRegistry): boolean {
 export function forget(reg: BgRegistry, job: BgJob): BgJob | undefined {
     if (!reg.jobs.delete(job.id)) return undefined;
     if (job.status === "completed") reg.completedCount++;
-    else if (job.status === "failed") reg.failedCount++;
-    else if (job.status === "killed" || job.status === "timed_out") reg.killedCount++;
+    else reg.failedCount++;
     reg.recentTerminal.push(job);
     if (reg.recentTerminal.length > RECENT_TERMINAL_KEEP) {
         reg.recentTerminal.shift();
