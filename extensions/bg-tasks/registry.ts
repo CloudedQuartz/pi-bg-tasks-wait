@@ -106,8 +106,7 @@ export function atConcurrencyLimit(reg: BgRegistry): boolean {
 
 /**
  * Remove a terminal job from the live map, push it onto the recent-terminal
- * ring, and update lifetime counters. Returns the removed job (or undefined
- * if it wasn't in the map).
+ * ring, and update lifetime counters.
  */
 export function forget(reg: BgRegistry, job: BgJob): void {
     if (!reg.jobs.delete(job.id)) return;
@@ -117,6 +116,14 @@ export function forget(reg: BgRegistry, job: BgJob): void {
     if (reg.recentTerminal.length > RECENT_TERMINAL_KEEP) {
         reg.recentTerminal.shift();
     }
+}
+
+/** Pause all foreground commands and clear their registry slots. */
+export function pauseForeground(reg: BgRegistry, reason: BackgroundReason): boolean {
+    if (reg.foreground.size === 0) return false;
+    for (const pause of reg.foreground.values()) pause(reason);
+    reg.foreground.clear();
+    return true;
 }
 
 /** Look up a job by ID — first the live registry, then the recent-terminal

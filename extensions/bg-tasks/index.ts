@@ -12,7 +12,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
-import { BgRegistry, sweepStaleLogs } from "./registry.ts";
+import { BgRegistry, pauseForeground, sweepStaleLogs } from "./registry.ts";
 import { terminateJobSilently } from "./lifecycle.ts";
 import { registerBashTool } from "./tools-bash.ts";
 import { registerTaskTools } from "./tools-tasks.ts";
@@ -44,12 +44,7 @@ export default function (pi: ExtensionAPI): void {
     // (abort kills the process and restores the queued message to the
     // editor — the data-loss the foreground path is built to avoid).
     pi.on("input", (event) => {
-        if (event.streamingBehavior !== "steer") return;
-        if (reg.foreground.size === 0) return;
-        for (const pause of reg.foreground.values()) {
-            pause("steer");
-        }
-        reg.foreground.clear();
+        if (event.streamingBehavior !== "steer" || !pauseForeground(reg, "steer")) return;
     });
 
     // ── Session start ─────────────────────────────────────────────
