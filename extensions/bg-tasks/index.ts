@@ -71,7 +71,7 @@ export default function (pi: ExtensionAPI): void {
                 kills.push(terminateJobSilently(reg, job, "session_shutdown"));
             }
         }
-        // Bounded by the SIGTERM grace window (kills run in parallel).
+        // Pi's native cancellation resolves each exit promise.
         await Promise.all(kills);
     });
 }

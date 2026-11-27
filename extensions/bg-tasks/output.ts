@@ -1,18 +1,16 @@
 /**
- * Log-file readers: bounded tails, ANSI stripping, and a live-tail poller
- * that feeds a tool's onUpdate streaming callback.
+ * Bounded log-file reads and ANSI/control-character stripping.
  */
 
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
-import { FOREGROUND_TAIL_BYTES } from "./types.ts";
 
 /**
- * Read the tail of a log file, bounded by maxChars. Only the last maxChars
- * bytes are read (O(maxChars), not O(fileSize)). Opens once and fstats the
+ * Read the tail of a log file, bounded by maxBytes. Only the last maxBytes
+ * bytes are read (O(maxBytes), not O(fileSize)). Opens once and fstats the
  * descriptor — no separate path-stat, so no stat-then-read race.
  */
-export function readBoundedTail(logPath: string, maxChars: number): string {
+export function readBoundedTail(logPath: string, maxBytes: number): string {
     let fd: number;
     try {
         fd = openSync(logPath, "r");
@@ -22,12 +20,14 @@ export function readBoundedTail(logPath: string, maxChars: number): string {
     try {
         const { size } = fstatSync(fd);
         if (size === 0) return "(no output yet)";
-        const toRead = Math.min(size, maxChars);
+        const toRead = Math.min(size, maxBytes);
         const buf = Buffer.alloc(toRead);
         readSync(fd, buf, 0, toRead, Math.max(0, size - toRead));
-        const body = buf.toString("utf-8");
-        return size > maxChars
-            ? `...[truncated, showing last ${maxChars} chars]\n${body}`
+        let bodyStart = 0;
+        while (bodyStart < toRead && (buf[bodyStart] & 0xc0) === 0x80) bodyStart++;
+        const body = buf.subarray(bodyStart).toString("utf-8");
+        return size > maxBytes
+            ? `...[truncated, showing last ${maxBytes} bytes]\n${body}`
             : body;
     } catch {
         return "(no output yet)";
@@ -56,51 +56,4 @@ export function readLastLine(logPath: string, scanBytes = 2_048): string {
         if (line.length > 0) return line;
     }
     return "";
-}
-
-/** A tool's streaming-update callback (text-only partial results). */
-export type ToolTextUpdate = (update: {
-    content: { type: "text"; text: string }[];
-    details: undefined;
-}) => void;
-
-/**
- * Stream a log file's live tail into a tool's onUpdate callback. Polls the
- * file (written fd-direct by the child) and emits only on change. Returns
- * the poller's stop handle.
- */
-export function streamLog(
-    logPath: string,
-    onUpdate: ToolTextUpdate | undefined,
-    intervalMs = 1_000
-): { stop: () => void } {
-    let lastSize = 0;
-    let lastContent = "";
-    let stopped = false;
-
-    const timer = setTimeout(function tick() {
-        if (stopped) return;
-        try {
-            const { size } = statSync(logPath);
-            if (size !== lastSize) {
-                lastSize = size;
-                const content = readBoundedTail(logPath, FOREGROUND_TAIL_BYTES);
-                if (content !== lastContent) {
-                    lastContent = content;
-                    onUpdate?.({ content: [{ type: "text", text: content }], details: undefined });
-                }
-            }
-        } catch {
-            // File not yet created — retry next tick.
-        }
-        if (!stopped) timer.refresh();
-    }, intervalMs);
-    timer.unref();
-
-    return {
-        stop() {
-            stopped = true;
-            clearTimeout(timer);
-        },
-    };
 }

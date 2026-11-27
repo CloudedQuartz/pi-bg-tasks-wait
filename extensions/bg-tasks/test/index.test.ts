@@ -37,7 +37,7 @@ interface CapturedTool {
         signal: AbortSignal | undefined,
         onUpdate: unknown,
         ctx: unknown
-    ) => Promise<{ content: { type: "text"; text: string }[] }>;
+    ) => Promise<{ content: { type: "text"; text: string }[]; isError?: boolean; details?: { truncation?: { truncated?: boolean }; fullOutputPath?: string } }>;
 }
 
 type SessionHandler = (event: { reason?: string; streamingBehavior?: string }, ctx: unknown) => Promise<void>;
@@ -63,6 +63,7 @@ function makePi() {
         registerMessageRenderer(customType: string, renderer: unknown) {
             renderers.set(customType, renderer);
         },
+        getSettings: () => ({}),
         on(event: string, handler: SessionHandler) {
             handlers.set(event, event === "session_start"
                 ? (event, ctx) => handler(event, { mode: "tui", ...(ctx as object) })
@@ -77,6 +78,11 @@ function makePi() {
 
 const uiCtx = {
     cwd: process.cwd(),
+    sessionManager: {
+        getSessionId: () => "bg-tasks-test-session",
+        getSessionFile: () => undefined,
+    },
+    model: undefined,
     ui: {
         notify() {},
         setWidget() {},
@@ -296,19 +302,47 @@ void describe("foreground bash", () => {
         assert.equal(h.messages.length, 0, "no notification for foreground completion");
     });
 
-    void it("a failing quick command throws its output", async () => {
+    void it("a failing quick command returns Pi's native error result", async () => {
         const h = startExtension();
         await h.handlers.get("session_start")!({}, {});
-        await assert.rejects(
-            h.tools.get("bash")!.execute(
-                "tc-11",
-                { command: "echo boom >&2; exit 3" },
-                undefined,
-                undefined,
-                uiCtx
-            ),
-            /boom/
+        const res = await h.tools.get("bash")!.execute(
+            "tc-11",
+            { command: "echo boom >&2; exit 3" },
+            undefined,
+            undefined,
+            uiCtx
         );
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /boom/);
+        assert.match(res.content[0].text, /Command exited with code 3/);
+    });
+
+    void it("exposes Pi session metadata to foreground commands", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const res = await h.tools.get("bash")!.execute(
+            "tc-11b",
+            { command: "printf '%s' \"$PI_SESSION_ID\"" },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        assert.equal(res.content[0].text, "bg-tasks-test-session");
+    });
+
+    void it("uses Pi's bounded preview and preserves full output without killing the task", async () => {
+        const h = startExtension();
+        await h.handlers.get("session_start")!({}, {});
+        const res = await h.tools.get("bash")!.execute(
+            "tc-11c",
+            { command: "head -c 1048576 /dev/zero | tr '\\00' x" },
+            undefined,
+            undefined,
+            uiCtx
+        );
+        assert.notEqual(res.isError, true);
+        assert.equal(res.details?.truncation?.truncated, true);
+        assert.ok(res.details?.fullOutputPath, "Pi preserves the complete 1 MiB output to a file");
     });
 
     void it("Ctrl+Shift+B backgrounds a running foreground command", async () => {
@@ -407,6 +441,8 @@ void describe("session_shutdown", () => {
         );
         const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
         assert.ok(id);
+        const deadline = Date.now() + 1_000;
+        while (liveMarkedProcesses() === 0 && Date.now() < deadline) await sleep(20);
         assert.ok(liveMarkedProcesses() > 0, "task process is running");
 
         await h.handlers.get("session_shutdown")!({ reason: "reload" }, {});

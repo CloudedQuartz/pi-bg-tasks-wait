@@ -1,66 +1,40 @@
 /**
- * `bash` tool override.
+ * Pi's native bash tool with background promotion.
  *
- * Single file-descriptor backend (no tmux):
- *   - run_in_background=true spawns immediately and returns a job handle
- *   - foreground commands race completion against backgrounding
- *   - a 2s quick-completion window skips the backgrounding machinery
- *   - Ctrl+Shift+B (manual) or the timeout timer move a command to background
+ * Foreground execution, shell selection, PI_* environment, output truncation,
+ * renderers, cancellation, and process-tree cleanup all come from Pi. This
+ * module adds only task ids, full-log capture, auto/manual backgrounding,
+ * waiting, and completion notifications.
  */
 
-import type {
-    AgentToolResult,
-    AgentToolUpdateCallback,
-} from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import { unlinkSync } from "node:fs";
-import type { BgRegistry } from "./registry.ts";
 import {
-    add,
-    createRunningJob,
-    logPathFor,
-    newJobId,
-} from "./registry.ts";
+    createBashToolDefinition,
+    createLocalBashOperations,
+    type AgentToolUpdateCallback,
+    type BashOperations,
+    type ExtensionAPI,
+    type ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { appendFileSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { BgRegistry, createRunningJob, logPathFor, newJobId } from "./registry.ts";
 import {
     DEFAULT_TIMEOUT_MS,
-    OUTPUT_PREVIEW_BYTES,
-    QUICK_COMPLETION_MS,
+    HINT_DELAY_MS,
+    LOG_DIR,
     type BackgroundReason,
     type ForegroundSlot,
     type SpawnExit,
-    type UiContext,
 } from "./types.ts";
-import { spawnWithFileOutput, killProcessTree } from "./spawn.ts";
-import { streamLog, readBoundedTail } from "./output.ts";
-import { showBackgroundHint, clearBackgroundHint } from "./ui.ts";
-import {
-    assertJobSlot,
-    promoteToBackground,
-    requireExistingCwd,
-    startBackgroundJob,
-} from "./lifecycle.ts";
+import { assertJobSlot, promoteToBackground, startBackgroundJob } from "./lifecycle.ts";
 import { unwrapSandboxCommand } from "./unwrap.ts";
-
-/** UI context + cwd is all this tool needs from the host context. */
-type BashCtx = UiContext & { cwd: string };
+import { clearBackgroundHint, showBackgroundHint } from "./ui.ts";
 
 const bashParamSchema = Type.Object({
     command: Type.String({ description: "Shell command to run" }),
-    timeout: Type.Optional(
-        Type.Number({ description: "Timeout in seconds (default: 120)" })
-    ),
-    run_in_background: Type.Optional(
-        Type.Boolean({
-            description:
-                "Set to true to run this command in the background immediately. " +
-                "Output is saved to /tmp/pi-bg-tasks/<taskId>.log.",
-        })
-    ),
-    description: Type.Optional(
-        Type.String({ description: "Short description of what this command does" })
-    ),
+    timeout: Type.Optional(Type.Number({ description: "Seconds before auto-backgrounding (default: 120)" })),
+    run_in_background: Type.Optional(Type.Boolean({ description: "Start immediately in the background" })),
+    description: Type.Optional(Type.String({ description: "Short description of what this command does" })),
 });
 
 type BashParams = {
@@ -70,22 +44,33 @@ type BashParams = {
     description?: string;
 };
 
-function textBlock(s: string): { type: "text"; text: string } {
-    return { type: "text" as const, text: s };
-}
-
-/** Appended to every backgrounded result so the model doesn't immediately
- *  start polling the task it just handed off (kimi-style next_step hint). */
 const NO_WAIT_HINT =
     "next_step: Continue independent work, or use bg_wait if you need this task's result before continuing. " +
     "Otherwise you will be automatically notified when it completes — do not poll or use bg_output as a wait loop.";
 
-/** Register the overridden `bash` tool. The original definition is spread so
- *  the override inherits pi's native renderCall/renderResult. */
+function backgroundResult(jobId: string, logPath: string, reason?: BackgroundReason): string {
+    let head: string;
+    switch (reason) {
+        case "manual":
+            head = `Command was manually backgrounded by user with ID: ${jobId}.`;
+            break;
+        case "steer":
+            head = `Command was moved to the background with ID: ${jobId} because the user sent a message while it was running.`;
+            break;
+        case "timeout":
+            head = `Command auto-backgrounded with ID: ${jobId}.`;
+            break;
+        default:
+            head = `Command running in background with ID: ${jobId}.`;
+    }
+    return `${head} Output is being written to: ${logPath}\n${NO_WAIT_HINT}`;
+}
+
+/** Register Pi's bash definition with background promotion added. */
 export function registerBashTool(
     pi: ExtensionAPI,
     reg: BgRegistry,
-    originalBash: ReturnType<typeof createBashToolDefinition>
+    originalBash: ReturnType<typeof createBashToolDefinition>,
 ): void {
     pi.registerTool({
         ...originalBash,
@@ -99,47 +84,28 @@ export function registerBashTool(
         promptGuidelines: [
             "Use bash with run_in_background=true when a command is expected to run for a long time (dev servers, watchers, long builds).",
             "After starting a background command, continue independent work or use bg_wait when its result is required before the next action; otherwise rely on the completion notification instead of polling.",
-            "Never block the turn with a bare `sleep N` or a long foreground polling loop. If a readiness gate is truly unavoidable (e.g. wait for a server to print READY before running tests), use a bounded foreground poll with a short timeout (e.g. `timeout 30 bash -c 'until grep -q READY log; do sleep 0.5; done'`) — it auto-backgrounds at the timeout and you will be notified.",
+            "Never block the turn with a bare `sleep N` or a long foreground polling loop. If a readiness gate is truly unavoidable, use a bounded foreground poll with a short timeout.",
             "Check background task status with bg_list; read a task's output with bg_output (a non-blocking snapshot); stop one with bg_stop.",
         ],
         parameters: bashParamSchema,
 
         async execute(toolCallId, params, signal, onUpdate, ctx) {
             const p = params as BashParams;
-            const bashCtx = ctx as BashCtx;
-
-            if (!p.command.trim()) throw new Error("Command is empty.");
-            requireExistingCwd(bashCtx.cwd);
-            assertJobSlot(reg);
-
-            // The sandbox extension may have wrapped the command (tool_call
-            // input mutation). Spawn the wrapped form, but store/display the
-            // original so notifications and bg_list stay readable.
-            const displayCommand = unwrapSandboxCommand(p.command);
-
-            // Explicit background mode — spawn and return immediately.
-            if (p.run_in_background) {
-                return spawnBackground({
-                    toolCallId,
-                    command: p.command,
-                    displayCommand,
-                    name: p.description,
-                    cwd: bashCtx.cwd,
-                    reg,
-                    pi,
-                    ctx: bashCtx,
-                });
+            if (p.timeout !== undefined && (!Number.isFinite(p.timeout) || p.timeout <= 0)) {
+                throw new Error("Invalid timeout: must be a finite number of seconds");
             }
-
-            // Foreground mode — race completion against backgrounding.
+            assertJobSlot(reg);
+            const displayCommand = unwrapSandboxCommand(p.command);
+            if (p.run_in_background) return startBackground({ toolCallId, command: p.command, displayCommand, name: p.description, ctx, reg, pi });
             return runForeground({
                 toolCallId,
                 command: p.command,
                 displayCommand,
-                timeoutMs: p.timeout ? p.timeout * 1000 : DEFAULT_TIMEOUT_MS,
+                name: p.description,
+                timeoutMs: (p.timeout ?? DEFAULT_TIMEOUT_MS / 1000) * 1000,
                 signal,
                 onUpdate,
-                ctx: bashCtx,
+                ctx,
                 reg,
                 pi,
             });
@@ -147,200 +113,164 @@ export function registerBashTool(
     });
 }
 
-// --- Foreground backend --------------------------------------------------
+function startExecution(args: {
+    toolCallId: string;
+    command: string;
+    displayCommand: string;
+    name?: string;
+    ctx: ExtensionToolContext;
+    reg: BgRegistry;
+    pi: ExtensionAPI;
+    nativeOperations: BashOperations;
+    settings: ReturnType<ExtensionAPI["getSettings"]>;
+    isBackgrounded: boolean;
+    onUpdate?: AgentToolUpdateCallback;
+}) {
+    const { toolCallId, command, displayCommand, name, ctx, reg, pi, nativeOperations, settings, isBackgrounded, onUpdate } = args;
+    const id = newJobId(reg);
+    const logPath = logPathFor(id);
+    mkdirSync(LOG_DIR, { recursive: true });
+    writeFileSync(logPath, "");
+
+    let resolveExit!: (result: SpawnExit) => void;
+    const exit = new Promise<SpawnExit>((resolve) => { resolveExit = resolve; });
+    const abortController = new AbortController();
+    const job = createRunningJob({
+        id,
+        command: displayCommand,
+        logPath,
+        toolCallId,
+        exit,
+        abortController,
+        name,
+        isBackgrounded,
+    });
+
+    const operations: BashOperations = {
+        exec(command, cwd, options) {
+            const result = nativeOperations.exec(command, cwd, {
+                ...options,
+                timeout: undefined,
+                signal: abortController.signal,
+                onData(data) {
+                    try { appendFileSync(logPath, data); }
+                    catch (error) { job.logError = error instanceof Error ? error.message : String(error); }
+                    options.onData(data);
+                },
+            });
+            return result.then(
+                ({ exitCode }) => {
+                    resolveExit({ code: exitCode, signal: null });
+                    return { exitCode };
+                },
+                (error) => {
+                    const message = error instanceof Error ? error.message : String(error);
+                    const aborted = message === "aborted";
+                    resolveExit({ code: aborted ? null : 1, signal: aborted ? "SIGKILL" : null });
+                    throw error;
+                },
+            );
+        },
+    };
+
+    const definition = createBashToolDefinition(ctx.cwd, {
+        operations,
+        commandPrefix: settings.shellCommandPrefix,
+        exposeSessionEnvironment: true,
+    });
+    reg.jobs.set(id, job);
+    startBackgroundJob({ reg, pi, ctx, job });
+    const execution = definition.execute(toolCallId, { command, timeout: undefined }, abortController.signal,
+        isBackgrounded ? undefined : (update) => { if (!job.isBackgrounded) onUpdate?.(update); }, ctx);
+    return { job, execution };
+}
 
 async function runForeground(args: {
     toolCallId: string;
     command: string;
-    displayCommand?: string;
+    displayCommand: string;
+    name?: string;
     timeoutMs: number;
     signal: AbortSignal | undefined;
-    onUpdate: AgentToolUpdateCallback<undefined> | undefined;
-    ctx: BashCtx;
+    onUpdate: AgentToolUpdateCallback | undefined;
+    ctx: ExtensionToolContext;
     reg: BgRegistry;
-    pi: Pick<ExtensionAPI, "sendMessage">;
-}): Promise<AgentToolResult<undefined>> {
-    const { toolCallId, command, displayCommand, timeoutMs, signal, onUpdate, ctx, reg, pi } = args;
-    const id = newJobId(reg);
-    const logPath = logPathFor(id);
+    pi: ExtensionAPI;
+}) {
+    const { toolCallId, command, displayCommand, name, timeoutMs, signal, onUpdate, ctx, reg, pi } = args;
+    const settings = pi.getSettings();
+    const nativeOperations = createLocalBashOperations({ shellPath: settings.shellPath });
+    const { job, execution } = startExecution({
+        toolCallId, command, displayCommand, name, ctx, reg, pi, nativeOperations, settings,
+        isBackgrounded: false,
+        onUpdate,
+    });
 
-    // Spawn WITHOUT wiring the turn signal to a process kill. Backgrounding
-    // (Ctrl+Shift+B / timeout) asks the turn to end while the process keeps
-    // running; if the turn signal killed the process group, that abort would
-    // kill the very command we just backgrounded. We manage the signal
-    // manually and only kill on a genuine cancel (abort with no pause
-    // requested — e.g. Esc).
-    const spawned = spawnWithFileOutput({ command, cwd: ctx.cwd, logPath });
-
-    // Register the foreground slot so Ctrl+Shift+B can find this command.
     let pauseRequested = false;
     let handedToBackground = false;
-    let pauseResolve: ((reason: BackgroundReason) => void) | null = null;
-    const pausePromise = new Promise<BackgroundReason>((r) => {
-        pauseResolve = r;
-    });
+    let pauseResolve: ((reason: BackgroundReason) => void) | undefined;
+    const pausePromise = new Promise<BackgroundReason>((resolve) => { pauseResolve = resolve; });
     const requestPause = (reason: BackgroundReason) => {
         pauseRequested = true;
         pauseResolve?.(reason);
     };
+    reg.foreground.set(toolCallId, { requestPause } satisfies ForegroundSlot);
 
-    const onTurnAbort = () => {
-        if (!pauseRequested) killProcessTree(spawned.pid, "SIGTERM");
-    };
-    if (signal) {
-        if (signal.aborted) onTurnAbort();
-        else signal.addEventListener("abort", onTurnAbort);
-    }
+    const onTurnAbort = () => { if (!pauseRequested) job.abortController.abort(); };
+    if (signal?.aborted) onTurnAbort();
+    else signal?.addEventListener("abort", onTurnAbort, { once: true });
 
-    const slot: ForegroundSlot = { requestPause };
-    reg.foreground.set(toolCallId, slot);
-
-    const job = createRunningJob({
-        id,
-        command: displayCommand ?? command,
-        pid: spawned.pid,
-        logPath,
-        toolCallId,
-        isBackgrounded: false,
-    });
-    // Foreground jobs are tracked for Ctrl+Shift+B but not counted as
-    // "started" until they actually move to the background (promoteToBackground).
-    reg.jobs.set(id, job);
-
-    // Timeout timer — promote to background; in print/non-TTY mode there is
-    // no one to background FOR, so the command simply runs to completion.
-    const timeoutTimer = setTimeout(() => {
-        if (reg.nonInteractive) return;
-        if (!reg.foreground.has(toolCallId)) return;
-        requestPause("timeout");
-    }, timeoutMs);
-    timeoutTimer.unref();
-
-    let progressPoller: { stop: () => void } | undefined;
     let hintShown = false;
-
-    const cleanup = () => {
-        progressPoller?.stop();
-        clearTimeout(timeoutTimer);
-        if (signal) signal.removeEventListener("abort", onTurnAbort);
-    };
-
-    // Foreground completion (quick or normal): read output, surface errors.
-    // Registry teardown happens in `finally` so no exit path can strand the job.
-    const finishForeground = (exit: SpawnExit): AgentToolResult<undefined> => {
-        const output = readBoundedTail(job.logPath, OUTPUT_PREVIEW_BYTES);
-        // A signal death (e.g. Esc-cancel killed the process group) is a
-        // deliberate cancel, not a command failure — never an error result.
-        if (exit.signal === null && exit.code !== 0) {
-            throw new Error(output || `Command exited with code ${exit.code ?? 1}`);
-        }
-        return { content: [textBlock(output || "(no output)")], details: undefined };
-    };
-
-    try {
-        // Quick completion window (2s).
-        const quickResult = await Promise.race<SpawnExit | null>([
-            spawned.exit,
-            new Promise<null>((r) => {
-                const t = setTimeout(() => r(null), QUICK_COMPLETION_MS);
-                t.unref();
-            }),
-        ]);
-
-        if (quickResult !== null) {
-            return finishForeground(quickResult);
-        }
-
-        // Still running past the quick window — start progress polling and
-        // show the "(ctrl+shift+b to run in background)" hint.
-        progressPoller = streamLog(logPath, onUpdate);
+    const hintTimer = setTimeout(() => {
+        if (pauseRequested || job.status !== "running") return;
         showBackgroundHint(ctx);
         hintShown = true;
+    }, HINT_DELAY_MS);
+    hintTimer.unref();
+    const timeoutTimer = reg.nonInteractive ? undefined : setTimeout(() => requestPause("timeout"), timeoutMs);
+    timeoutTimer?.unref();
 
-        // Race: completion vs backgrounding.
-        const race = await Promise.race<
-            | { kind: "completed"; exit: SpawnExit }
-            | { kind: "backgrounded"; reason: BackgroundReason }
-        >([
-            spawned.exit.then((exit) => ({ kind: "completed" as const, exit })),
-            pausePromise.then((reason) => ({ kind: "backgrounded" as const, reason })),
+    try {
+        const race = await Promise.race([
+            execution.then((result) => ({ kind: "completed" as const, result })),
+            pausePromise.then((reason) => ({ kind: "background" as const, reason })),
         ]);
+        if (race.kind === "completed" || job.status !== "running") return race.kind === "completed" ? race.result : await execution;
 
-        if (race.kind === "backgrounded") {
-            if (!handedToBackground) {
-                handedToBackground = true;
-                // Hand-off point: the job now outlives the turn, so it must no
-                // longer keep the process alive (foreground waits rely on the
-                // ref'd handle to survive headless event-loop drains).
-                spawned.proc.unref();
-                promoteToBackground({ reg, pi, ctx, job, exit: spawned.exit, toolCallId });
-            }
-            const head =
-                race.reason === "manual"
-                    ? `Command was manually backgrounded by user with ID: ${id}.`
-                    : race.reason === "steer"
-                      ? `Command was moved to the background with ID: ${id} because the user sent a message while it was running.`
-                      : `Command auto-backgrounded after ${Math.round(timeoutMs / 1000)}s with ID: ${id}.`;
-            return {
-                content: [textBlock(`${head} Output is being written to: ${logPath}\n${NO_WAIT_HINT}`)],
-                details: undefined,
-            };
-        }
-
-        // Normal completion.
-        return finishForeground(race.exit);
+        handedToBackground = true;
+        signal?.removeEventListener("abort", onTurnAbort);
+        promoteToBackground({ reg, ctx, job, toolCallId });
+        void execution.catch(() => {});
+        return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath, race.reason) }], details: undefined };
     } finally {
-        // Single teardown for every exit path (return, throw, background hand-off).
-        cleanup();
+        clearTimeout(hintTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        signal?.removeEventListener("abort", onTurnAbort);
         if (hintShown) clearBackgroundHint(ctx);
         reg.foreground.delete(toolCallId);
         if (!handedToBackground) {
-            reg.jobs.delete(id);
-            try { unlinkSync(logPath); } catch { /* best-effort */ }
+            reg.jobs.delete(job.id);
+            try { unlinkSync(job.logPath); } catch { /* best-effort */ }
         }
     }
 }
 
-// --- Background backend --------------------------------------------------
-
-function spawnBackground(args: {
+function startBackground(args: {
     toolCallId: string;
     command: string;
-    displayCommand?: string;
+    displayCommand: string;
     name?: string;
-    cwd: string;
+    ctx: ExtensionToolContext;
     reg: BgRegistry;
-    pi: Pick<ExtensionAPI, "sendMessage">;
-    ctx: UiContext;
-}): AgentToolResult<undefined> {
-    const id = newJobId(args.reg);
-    const logPath = logPathFor(id);
-
-    const spawned = spawnWithFileOutput({
-        command: args.command,
-        cwd: args.cwd,
-        logPath,
+    pi: ExtensionAPI;
+}) {
+    const { toolCallId, command, displayCommand, name, ctx, reg, pi } = args;
+    const settings = pi.getSettings();
+    const nativeOperations = createLocalBashOperations({ shellPath: settings.shellPath });
+    const { job, execution } = startExecution({
+        toolCallId, command, displayCommand, name, ctx, reg, pi, nativeOperations, settings,
+        isBackgrounded: true,
     });
-    // Background from birth: the job must not keep pi's event loop alive.
-    spawned.proc.unref();
-
-    const job = createRunningJob({
-        id,
-        name: args.name,
-        command: args.displayCommand ?? args.command,
-        pid: spawned.pid,
-        logPath,
-        toolCallId: args.toolCallId,
-    });
-    add(args.reg, job);
-    startBackgroundJob({ reg: args.reg, pi: args.pi, ctx: args.ctx, job, exit: spawned.exit });
-
-    return {
-        content: [
-            textBlock(
-                `Command running in background with ID: ${id}. Output is being written to: ${logPath}\n${NO_WAIT_HINT}`
-            ),
-        ],
-        details: undefined,
-    };
+    void execution.catch(() => {});
+    return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath) }], details: undefined };
 }

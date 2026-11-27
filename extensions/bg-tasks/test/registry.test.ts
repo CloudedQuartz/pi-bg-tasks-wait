@@ -17,11 +17,12 @@ function mkJob(over: Partial<BgJob> = {}): BgJob {
     return {
         id: over.id ?? newJobId(),
         command: "echo hi",
-        pid: 1234,
         startTime: Date.now(),
         status: "running",
         logPath: "/tmp/pi-bg-tasks/x.log",
         toolCallId: "tc-1",
+        exit: Promise.resolve({ code: 0, signal: null }),
+        abortController: new AbortController(),
         isBackgrounded: true,
         ...over,
     };
@@ -116,9 +117,10 @@ void describe("createRunningJob", () => {
         const job = createRunningJob({
             id: "bash-abcdefgh",
             command: "ls",
-            pid: 42,
             logPath: "/tmp/pi-bg-tasks/bash-abcdefgh.log",
             toolCallId: "tc-9",
+            exit: Promise.resolve({ code: 0, signal: null }),
+            abortController: new AbortController(),
         });
         assert.equal(job.status, "running");
         assert.equal(job.isBackgrounded, true);

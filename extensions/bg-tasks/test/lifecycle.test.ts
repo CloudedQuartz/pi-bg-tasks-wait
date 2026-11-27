@@ -1,8 +1,5 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
     completeJob,
     markTerminal,
@@ -11,11 +8,8 @@ import {
     terminateJobSilently,
 } from "../lifecycle.ts";
 import { add, BgRegistry, createRunningJob, newJobId } from "../registry.ts";
-import { killWithGrace, processExists, spawnWithFileOutput } from "../spawn.ts";
 import { markNotified } from "../notify.ts";
-import type { BgJob, UiContext } from "../types.ts";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+import type { BgJob, SpawnExit, UiContext } from "../types.ts";
 
 const uiCtx = {
     ui: {
@@ -36,11 +30,12 @@ function mkJob(over: Partial<BgJob> = {}): BgJob {
     return {
         id: "bash-test0001",
         command: "true",
-        pid: 999999, // not a live process — no kill path touches it
         startTime: Date.now(),
         status: "running",
         logPath: "/tmp/pi-bg-tasks/bash-test0001.log",
         toolCallId: "tc-1",
+        exit: Promise.resolve({ code: 0, signal: null }),
+        abortController: new AbortController(),
         isBackgrounded: true,
         ...over,
     };
@@ -68,12 +63,13 @@ void describe("markTerminal", () => {
                 r();
             };
         });
+        const done = job.donePromise;
         markTerminal(job, "completed", 0);
         markTerminal(job, "failed", 1); // ignored
         assert.equal(job.status, "completed");
         assert.equal(job.exitCode, 0);
         assert.equal(resolves, 1);
-        await job.donePromise;
+        await done;
         assert.equal(job.donePromise, undefined);
     });
 });
@@ -100,114 +96,55 @@ void describe("completeJob", () => {
     });
 });
 
-void describe("killWithGrace — SIGTERM → grace → SIGKILL", () => {
-    void it("a cooperative process dies on SIGTERM without needing SIGKILL", async () => {
-        const dir = mkdtempSync(join(tmpdir(), "bg-tasks-test-"));
-        try {
-            const spawned = spawnWithFileOutput({
-                command: "while true; do sleep 0.2; done",
-                cwd: dir,
-                logPath: join(dir, "coop.log"),
-            });
-            assert.ok(processExists(spawned.pid));
-            const start = Date.now();
-            await killWithGrace({ pid: spawned.pid, exit: spawned.exit, graceMs: 2_000 });
-            assert.ok(Date.now() - start < 1_500, "dies well inside the grace window");
-            await spawned.exit;
-            assert.ok(!processExists(spawned.pid));
-        } finally {
-            rmSync(dir, { recursive: true, force: true });
-        }
-    });
+void describe("terminateJobSilently — native cancellation suppresses notification", () => {
+    void it("aborts execution, waits for exit, and sends nothing", async () => {
+        const { reg, pi, messages } = harness();
+        let resolveExit!: (result: SpawnExit) => void;
+        const exit = new Promise<SpawnExit>((resolve) => { resolveExit = resolve; });
+        const abortController = new AbortController();
+        const job = createRunningJob({
+            id: newJobId(reg),
+            command: "while true; do sleep 1; done",
+            logPath: "/tmp/pi-bg-tasks/cancel.log",
+            toolCallId: "tc-kill",
+            exit,
+            abortController,
+        });
+        add(reg, job);
+        startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job });
 
-    void it("escalates to SIGKILL when SIGTERM is ignored", async () => {
-        const dir = mkdtempSync(join(tmpdir(), "bg-tasks-test-"));
-        try {
-            const spawned = spawnWithFileOutput({
-                // Trap and ignore SIGTERM; only SIGKILL can end it.
-                command: "trap '' TERM; while true; do sleep 0.2; done",
-                cwd: dir,
-                logPath: join(dir, "stubborn.log"),
-            });
-            assert.ok(processExists(spawned.pid));
-            // Let the shell install its trap before the SIGTERM lands —
-            // killing first would race the trap setup and die by SIGTERM.
-            await sleep(300);
-            const start = Date.now();
-            await killWithGrace({ pid: spawned.pid, exit: spawned.exit, graceMs: 400 });
-            const elapsed = Date.now() - start;
-            assert.ok(elapsed >= 350, `waits the grace window first (${elapsed}ms)`);
-            // SIGKILL lands; the process is gone shortly after.
-            await sleep(150);
-            assert.ok(!processExists(spawned.pid), "SIGKILL finished it");
-            const exit = await spawned.exit;
-            assert.equal(exit.signal, "SIGKILL");
-        } finally {
-            rmSync(dir, { recursive: true, force: true });
-        }
-    });
-});
-
-void describe("terminateJobSilently — kill suppresses the notification", () => {
-    void it("latches notified, marks killed, sends nothing", async () => {
-        const dir = mkdtempSync(join(tmpdir(), "bg-tasks-test-"));
-        try {
-            const { reg, pi, messages } = harness();
-            const id = newJobId(reg);
-            const spawned = spawnWithFileOutput({
-                command: "while true; do sleep 0.2; done",
-                cwd: dir,
-                logPath: join(dir, `${id}.log`),
-            });
-            const job = createRunningJob({
-                id,
-                command: "while true; do sleep 0.2; done",
-                pid: spawned.pid,
-                logPath: join(dir, `${id}.log`),
-                toolCallId: "tc-kill",
-            });
-            add(reg, job);
-            startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job, exit: spawned.exit });
-
-            const kill = terminateJobSilently(reg, job, "test");
-            assert.equal(job.notified, true, "latched before the kill");
-            assert.equal(job.status, "killed", "status flips immediately");
-            await kill;
-            await sleep(100); // let the exit handler run
-            assert.equal(messages.length, 0, "no notification on a deliberate kill");
-            assert.ok(!processExists(spawned.pid));
-        } finally {
-            rmSync(dir, { recursive: true, force: true });
-        }
+        const killed = terminateJobSilently(reg, job, "test");
+        assert.equal(job.notified, true, "latched before cancellation");
+        assert.equal(abortController.signal.aborted, true, "Pi receives the abort");
+        assert.equal(job.status, "running", "terminal state waits for actual exit");
+        resolveExit({ code: null, signal: "SIGKILL" });
+        await killed;
+        assert.equal(job.status, "killed");
+        assert.equal(messages.length, 0);
+        assert.equal(reg.jobs.has(job.id), false);
     });
 });
 
 void describe("startBackgroundJob — exit → completeJob", () => {
     void it("a finishing job completes and notifies", async () => {
-        const dir = mkdtempSync(join(tmpdir(), "bg-tasks-test-"));
-        try {
-            const { reg, pi, messages } = harness();
-            const id = newJobId(reg);
-            const spawned = spawnWithFileOutput({
-                command: "exit 0",
-                cwd: dir,
-                logPath: join(dir, `${id}.log`),
-            });
-            const job = createRunningJob({
-                id,
-                command: "exit 0",
-                pid: spawned.pid,
-                logPath: join(dir, `${id}.log`),
-                toolCallId: "tc-done",
-            });
-            add(reg, job);
-            startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job, exit: spawned.exit });
+        const { reg, pi, messages } = harness();
+        let resolveExit!: (result: SpawnExit) => void;
+        const exit = new Promise<SpawnExit>((resolve) => { resolveExit = resolve; });
+        const job = createRunningJob({
+            id: newJobId(reg),
+            command: "exit 0",
+            logPath: "/tmp/pi-bg-tasks/done.log",
+            toolCallId: "tc-done",
+            exit,
+            abortController: new AbortController(),
+        });
+        add(reg, job);
+        startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job });
 
-            await sleep(300);
-            assert.equal(job.status, "completed");
-            assert.equal(messages.length, 1, "exit notification sent");
-        } finally {
-            rmSync(dir, { recursive: true, force: true });
-        }
+        resolveExit({ code: 0, signal: null });
+        await job.exit;
+        await Promise.resolve();
+        assert.equal(job.status, "completed");
+        assert.equal(messages.length, 1, "exit notification sent");
     });
 });

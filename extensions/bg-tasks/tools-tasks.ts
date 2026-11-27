@@ -1,5 +1,5 @@
 /**
- * The three task-management tools: bg_list, bg_output, bg_stop.
+ * The four task-management tools: bg_list, bg_output, bg_wait, bg_stop.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -9,7 +9,6 @@ import { findJob, sweepNotifiedTerminal } from "./registry.ts";
 import {
     isTerminalStatus,
     TASK_OUTPUT_TAIL_BYTES,
-    SIGTERM_GRACE_MS,
     type BgJob,
 } from "./types.ts";
 import { ensureCompletionPromise, terminateJobSilently } from "./lifecycle.ts";
@@ -85,6 +84,7 @@ function jobMetaLines(job: BgJob): string[] {
         `Log: ${job.logPath}`,
     ];
     if (job.stopReason) lines.push(`Stop reason: ${job.stopReason}`);
+    if (job.logError) lines.push(`Log error: ${job.logError}`);
     return lines;
 }
 
@@ -192,8 +192,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         name: "bg_stop",
         label: "Background Task Stop",
         description:
-            "Stop a running background task: SIGTERM, then SIGKILL after a 5s grace " +
-            "window if it refuses to exit. Returns the final status.",
+            "Stop a running background task using Pi's native process cancellation. Returns the final status.",
         promptSnippet: "Stop a running background task",
         parameters: Type.Object({
             task_id: Type.String({ description: "Task ID (from bash run_in_background or bg_list)" }),
@@ -224,13 +223,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             // already knows about. markTerminal flips the status
             // synchronously; the kill promise tracks the actual death.
             const kill = terminateJobSilently(reg, job, reason);
-            // Wait for the process to actually die, bounded by the grace
-            // window, so the tool returns the real outcome.
-            const deadline = new Promise<void>((r) => {
-                const t = setTimeout(r, SIGTERM_GRACE_MS + 1_000);
-                t.unref();
-            });
-            await Promise.race([kill, deadline]);
+            await kill;
 
             // markTerminal flipped the status synchronously and the awaited
             // kill ran forget() (its .then was registered first), so the
@@ -239,7 +232,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             if (ctx) renderStatusPill(reg, ctx);
 
             return textResult(
-                [...jobMetaLines(job), "", `Task ${job.id} stopped (SIGTERM → 5s grace → SIGKILL).`].join("\n")
+                [...jobMetaLines(job), "", `Task ${job.id} stopped.`].join("\n")
             );
         },
     });
