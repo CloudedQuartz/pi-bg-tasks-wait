@@ -26,9 +26,10 @@ function mkRunningJob(reg: BgRegistry, over: Partial<BgJob> = {}): BgJob {
     const job = createRunningJob({
         id: `bash-${Math.random().toString(36).slice(2, 10)}`,
         command: "sleep 60",
-        pid: 999999,
         logPath: "/tmp/pi-bg-tasks/test.log",
         toolCallId: "tc-1",
+        exit: Promise.resolve({ code: 0, signal: null }),
+        abortController: new AbortController(),
         ...over,
     });
     return add(reg, job);

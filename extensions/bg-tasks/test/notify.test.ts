@@ -37,12 +37,13 @@ function mkJob(over: Partial<BgJob> = {}): BgJob {
     return {
         id: "bash-abcd1234",
         command: "npm test",
-        pid: 1234,
         startTime: Date.now(),
         status: "completed",
         exitCode: 0,
         logPath: "/tmp/pi-bg-tasks/bash-abcd1234.log",
         toolCallId: "tc-42",
+        exit: Promise.resolve({ code: 0, signal: null }),
+        abortController: new AbortController(),
         isBackgrounded: true,
         ...over,
     };
@@ -128,10 +129,10 @@ void describe("completionSummary", () => {
         assert.ok(completionSummary(long).includes("…"));
     });
 
-    void it("explains the output-limit stop", () => {
+    void it("includes a stop reason when present", () => {
         assert.equal(
-            completionSummary(mkJob({ status: "killed", stopReason: "output_limit" })),
-            `Background command "npm test" was stopped: output exceeded the size limit`
+            completionSummary(mkJob({ status: "killed", stopReason: "user" })),
+            `Background command "npm test" was stopped: user`
         );
     });
 });

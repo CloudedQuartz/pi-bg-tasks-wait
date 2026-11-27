@@ -20,13 +20,14 @@ import {
     EVENT,
     NOTIFY_TAIL_BYTES,
     type BgJob,
+    type JobStatus,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
 import { forget } from "./registry.ts";
 import { readBoundedTail, stripAnsi } from "./output.ts";
 
 /** Terminal statuses a <task-notification> can carry. */
-export type TerminalStatus = "completed" | "failed" | "killed" | "timed_out";
+export type TerminalStatus = Exclude<JobStatus, "running">;
 
 /** Escape the XML special characters inside element text. */
 export function escapeXml(s: string): string {
@@ -78,12 +79,10 @@ export function buildTaskNotification(args: {
 export function completionSummary(job: BgJob, status?: TerminalStatus): string {
     const s = status ?? (job.status as TerminalStatus);
     const desc = describeJob(job);
-    if (job.stopReason === "output_limit") {
-        return `Background command "${desc}" was stopped: output exceeded the size limit`;
-    }
-    if (s === "killed" || s === "timed_out") return `Background command "${desc}" was stopped`;
+    if (s === "killed") return `Background command "${desc}" was stopped${job.stopReason ? `: ${job.stopReason}` : ""}`;
     if (s === "failed") return `Background command "${desc}" failed with exit code ${job.exitCode ?? "unknown"}`;
-    return `Background command "${desc}" completed${job.exitCode != null ? ` (exit code ${job.exitCode})` : ""}`;
+    const completed = `Background command "${desc}" completed${job.exitCode != null ? ` (exit code ${job.exitCode})` : ""}`;
+    return job.logError ? `${completed}; full log unavailable: ${job.logError}` : completed;
 }
 
 /**

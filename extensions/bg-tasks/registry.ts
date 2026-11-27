@@ -17,6 +17,7 @@ import {
     STALE_LOG_MAX_AGE_MS,
     type BgJob,
     type ForegroundSlot,
+    type SpawnExit,
 } from "./types.ts";
 
 /** One registry per session, threaded through every tool and helper. */
@@ -64,9 +65,10 @@ export function logPathFor(jobId: string): string {
 export function createRunningJob(args: {
     id: string;
     command: string;
-    pid: number;
     logPath: string;
     toolCallId: string;
+    exit: Promise<SpawnExit>;
+    abortController: AbortController;
     name?: string;
     isBackgrounded?: boolean;
 }): BgJob {
@@ -74,11 +76,12 @@ export function createRunningJob(args: {
         id: args.id,
         name: args.name,
         command: args.command,
-        pid: args.pid,
         startTime: Date.now(),
         status: "running",
         logPath: args.logPath,
         toolCallId: args.toolCallId,
+        exit: args.exit,
+        abortController: args.abortController,
         isBackgrounded: args.isBackgrounded ?? true,
     };
 }

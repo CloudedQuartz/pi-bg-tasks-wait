@@ -1,16 +1,12 @@
 /**
- * Lifecycle helpers for background jobs: the startBackgroundJob orchestration
- * entry point, terminal-state marking, the SIGTERM→grace→SIGKILL stop path,
- * and the output-cap watcher.
+ * Lifecycle helpers for background jobs: completion tracking, terminal state,
+ * and notification ownership. Pi owns process execution and cancellation.
  */
 
-import { appendFileSync, statSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
     isTerminalStatus,
     MAX_CONCURRENT_JOBS,
-    MAX_LOG_BYTES,
-    OUTPUT_WATCH_INTERVAL_MS,
     type BgJob,
     type JobStatus,
     type SpawnExit,
@@ -18,7 +14,6 @@ import {
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
 import { atConcurrencyLimit, forget } from "./registry.ts";
-import { killWithGrace } from "./spawn.ts";
 import { markNotified, sendTaskNotification } from "./notify.ts";
 import { renderStatusPill } from "./ui.ts";
 
@@ -35,24 +30,18 @@ export function assertJobSlot(reg: BgRegistry): void {
 }
 
 /**
- * Wire a background job's lifecycle: done promise, output-cap watcher, and
- * the exit→completeJob hand-off. The job must already be in the registry.
- * This is the single orchestration entry point — run_in_background spawns
- * and promoteToBackground both funnel through here.
+ * Wire a job's completion promise to the registry. Pi owns process execution;
+ * this module owns only terminal state and notification.
  */
 export function startBackgroundJob(args: {
     reg: BgRegistry;
     pi: Pick<ExtensionAPI, "sendMessage">;
     ctx: UiContext;
     job: BgJob;
-    exit: Promise<SpawnExit>;
 }): void {
-    const { reg, pi, ctx, job, exit } = args;
+    const { reg, pi, ctx, job } = args;
     ensureCompletionPromise(job);
-    job.exit = exit;
-    const stopWatcher = watchOutputCap(job, () => terminateJob(job, "output_limit"));
-    void exit.then((result) => {
-        stopWatcher();
+    void job.exit.then((result) => {
         completeJob({
             job,
             code: result.code,
@@ -71,24 +60,14 @@ export function startBackgroundJob(args: {
  */
 export function promoteToBackground(args: {
     reg: BgRegistry;
-    pi: Pick<ExtensionAPI, "sendMessage">;
     ctx: UiContext;
     job: BgJob;
-    exit: Promise<SpawnExit>;
     toolCallId: string;
 }): void {
-    const { reg, job, toolCallId } = args;
-    // Clear the foreground slot now (not only when the tool call unwinds) so
-    // a backgrounded command can't strand a stale slot.
+    const { reg, ctx, job, toolCallId } = args;
     reg.foreground.delete(toolCallId);
     job.isBackgrounded = true;
-    startBackgroundJob({
-        reg,
-        pi: args.pi,
-        ctx: args.ctx,
-        job,
-        exit: args.exit,
-    });
+    renderStatusPill(reg, ctx);
 }
 
 // --- Terminal-state marking ----------------------------------------------
@@ -113,7 +92,7 @@ export function completeJob(args: {
     if (isTerminalStatus(args.job.status)) return;
     const finished = args.job;
     markTerminal(finished, statusFromExit(args.code, args.signal), args.code ?? undefined);
-    sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
+    if (finished.isBackgrounded) sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
     renderStatusPill(args.reg, args.ctx);
 }
 
@@ -130,14 +109,13 @@ export function markTerminal(
     job.exitCode = exitCode;
     if (job.resolveDone) {
         job.resolveDone();
-        delete job.resolveDone;
+        job.resolveDone = undefined;
     }
-    delete job.donePromise;
+    job.donePromise = undefined;
 }
 
-/** Map an exit result to a JobStatus: a signal death (external kill, OOM,
- *  output-cap stop) is "killed", exit code 0 is "completed", anything else
- *  is "failed". */
+/** Map an exit result to a JobStatus: signal deaths are killed, code 0 is
+ *  completed, and any other exit is failed. */
 export function statusFromExit(
     code: number | null | undefined,
     signal?: NodeJS.Signals | null
@@ -158,69 +136,23 @@ export function ensureCompletionPromise(job: BgJob): void {
 
 // --- Stop path -------------------------------------------------------------
 
-/**
- * Stop a running job: SIGTERM the process group, then SIGKILL after the
- * grace window. Returns the kill promise so session_shutdown can await a
- * bounded cleanup; tool paths fire-and-forget.
- */
+/** Cancel through Pi's native process backend and wait for actual exit. */
 export function terminateJob(job: BgJob, reason?: string): Promise<void> {
     if (reason && !job.stopReason) job.stopReason = reason;
-    return killWithGrace({ pid: job.pid, exit: job.exit });
+    job.abortController.abort();
+    return job.exit.then(() => undefined);
 }
 
 /**
- * Kill a job quietly. The notified latch is set BEFORE the kill so the exit
- * handler's notification is suppressed (bg_stop, session shutdown).
- * markTerminal flips the status immediately; the actual process death
- * catches up asynchronously within the grace window.
+ * Cancel quietly. The notified latch suppresses the exit notification; the
+ * terminal state is recorded only after Pi confirms process exit.
  */
 export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: string): Promise<void> {
     markNotified(job);
-    const kill = terminateJob(job, reason);
-    markTerminal(job, "killed");
-    void kill.then(() => forget(reg, job));
-    return kill;
-}
-
-// --- Output-cap watcher ------------------------------------------------------
-
-/**
- * Poll the log size; past MAX_LOG_BYTES, append a marker and trip once.
- * A command that out-produces the cap is killed (through the shared
- * SIGTERM→grace→SIGKILL path) so it can't fill the disk.
- */
-function watchOutputCap(job: BgJob, onTrip: () => void): () => void {
-    let tripped = false;
-    const timer = setInterval(() => {
-        if (tripped) return;
-        let size: number;
-        try {
-            size = statSync(job.logPath).size;
-        } catch {
-            return; // log not created yet — retry next tick
-        }
-        if (size <= MAX_LOG_BYTES) return;
-        tripped = true;
-        clearInterval(timer);
-        try {
-            appendFileSync(
-                job.logPath,
-                `\n[bg-tasks] output exceeded the ${Math.round(MAX_LOG_BYTES / 1024 / 1024)} MiB limit — task killed\n`
-            );
-        } catch { /* best-effort — the kill below still happens */ }
-        onTrip();
-    }, OUTPUT_WATCH_INTERVAL_MS);
-    timer.unref();
-    return () => clearInterval(timer);
-}
-
-// --- Misc helpers ------------------------------------------------------------
-
-/** Verify the cwd actually exists. Throws a clear error if not. */
-export function requireExistingCwd(cwd: string): void {
-    try {
-        statSync(cwd);
-    } catch {
-        throw new Error(`Working directory does not exist: ${cwd}`);
-    }
+    const exit = terminateJob(job, reason);
+    void exit.then(() => {
+        if (!isTerminalStatus(job.status)) markTerminal(job, "killed");
+        forget(reg, job);
+    });
+    return exit;
 }
