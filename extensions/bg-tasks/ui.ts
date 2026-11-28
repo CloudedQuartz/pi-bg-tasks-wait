@@ -118,7 +118,7 @@ export function formatJobLine(job: BgJob): string {
         return `${head} ▶ ${job.isBackgrounded ? "bg" : "fg"} (${dur}) ${cmd}${suffix}`;
     }
     const glyph = job.status === "completed" ? "✓" : "✗";
-    const exit = job.exitCode !== undefined ? ` exit=${job.exitCode}` : "";
+    const exit = job.exitCode === undefined ? "" : ` exit=${job.exitCode}`;
     return `${head} ${glyph} ${job.status}${exit} ${cmd}`;
 }
 
