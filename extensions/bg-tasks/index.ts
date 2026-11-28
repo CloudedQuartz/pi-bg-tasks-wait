@@ -12,7 +12,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
-import { BgRegistry, pauseForeground, sweepStaleLogs } from "./registry.ts";
+import { BgRegistry, pauseActiveTasks, sweepStaleLogs } from "./registry.ts";
 import { terminateJobSilently } from "./lifecycle.ts";
 import { registerBashTool } from "./tools-bash.ts";
 import { registerTaskTools } from "./tools-tasks.ts";
@@ -40,11 +40,12 @@ export default function (pi: ExtensionAPI): void {
     // the user out until it completes or hits the auto-background timeout.
     // Background it the moment the user steers instead: the command keeps
     // running, the bash tool returns, and the steering message is
-    // delivered at the natural turn boundary. Deliberately NOT ctx.abort()
+    // delivered at the natural turn boundary. Active bg_wait calls are
+    // released the same way. Deliberately NOT ctx.abort()
     // (abort kills the process and restores the queued message to the
     // editor — the data-loss the foreground path is built to avoid).
     pi.on("input", (event) => {
-        if (event.streamingBehavior !== "steer" || !pauseForeground(reg, "steer")) return;
+        if (event.streamingBehavior === "steer") pauseActiveTasks(reg, "steer");
     });
 
     // ── Session start ─────────────────────────────────────────────

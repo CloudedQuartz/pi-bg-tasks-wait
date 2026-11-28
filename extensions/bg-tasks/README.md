@@ -6,7 +6,7 @@ Run bash commands in the background with completion notifications.
 
 - **`bash` override with `run_in_background`**: start a command in the background immediately, or let a long-running foreground command auto-background after the timeout (default 120s)
 - **Native Pi execution**: shell selection, `PI_*` environment, output accumulation/truncation, renderers, abort, and process-tree cleanup come from Pi's exported bash APIs
-- **Blocking wait**: `bg_wait` waits indefinitely by default, with an optional timeout; waiting never kills the task and suppresses the duplicate completion notification
+- **Blocking wait**: `bg_wait` waits indefinitely by default, with an optional timeout; waiting never kills the task and suppresses the duplicate completion notification. A steering message or `Ctrl+Shift+B` cancels the wait while leaving the task running
 - **Completion notifications**: when a background task finishes without a waiter, a `<task-notification>` is steered into the agent loop (exactly once) with status, exit code, and an output tail preview
 - **Manual backgrounding**: `Ctrl+Shift+B` or `/bg` moves a running foreground command to the background
 - **Steer to background**: sending a steering message (Enter) while a foreground command runs moves it to the background immediately — the command keeps running and the message is delivered at once, instead of being stuck behind the command
@@ -18,13 +18,13 @@ Run bash commands in the background with completion notifications.
 - `bash` (override) — adds `run_in_background: true`; foreground results use Pi's native output handling, and long-running commands auto-background after the timeout
 - `bg_list` — list running tasks and recently finished ones
 - `bg_output` (task_id) — task meta info + last 32 KiB of output + log path (use Read to page the full log)
-- `bg_wait` (task_id, timeout_ms?) — block until the task finishes; omitted timeout waits indefinitely, timeout/abort leaves the task running and re-arms its normal notification
+- `bg_wait` (task_id, timeout_ms?) — block until the task finishes; omitted timeout waits indefinitely, timeout/abort leaves the task running and re-arms its normal notification; steering messages and `Ctrl+Shift+B` cancel the wait without stopping the task
 - `bg_stop` (task_id, reason?) — cancels through Pi's native process backend and returns the final status
 
 ## Commands & Shortcuts
 
-- `Ctrl+Shift+B` — background the current foreground process (Ctrl+B is pi's built-in cursor-left and stays untouched)
-- **Enter mid-stream** — a steering message auto-backgrounds any running foreground command so the message is delivered immediately (Alt+Enter follow-ups do not)
+- `Ctrl+Shift+B` — background the current foreground process or cancel an active `bg_wait` (Ctrl+B is pi's built-in cursor-left and stays untouched)
+- **Enter mid-stream** — a steering message auto-backgrounds any running foreground command and cancels active `bg_wait` calls so the message is delivered immediately (Alt+Enter follow-ups do not)
 - `/bg` — same as Ctrl+Shift+B
 - `/bg-tasks` — show the task list as a notification
 

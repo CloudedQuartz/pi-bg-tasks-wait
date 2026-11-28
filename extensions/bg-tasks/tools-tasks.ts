@@ -135,7 +135,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         label: "Background Task Wait",
         description:
             "Wait inside one tool call until a background task finishes. Waits indefinitely by default; " +
-            "an optional timeout returns while the task keeps running. Aborting the wait never kills the task.",
+            "an optional timeout returns while the task keeps running. User input or Ctrl+Shift+B cancels the wait without killing the task.",
         promptSnippet: "Wait for a background task without polling or an extra notification turn",
         promptGuidelines: [
             "Use bg_wait when the task result is required before the next action; omit timeout_ms to wait until completion.",
@@ -157,14 +157,19 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
                 return textResult(jobOutputText(job));
             }
 
+            const controller = new AbortController();
+            let cancelled = false;
+            const cancel = () => { cancelled = true; controller.abort(); };
+            reg.activeWaits.add(cancel);
             job.waiters = (job.waiters ?? 0) + 1;
             try {
-                await waitForJob(job, timeoutMs, signal);
+                await waitForJob(job, timeoutMs, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
             } catch (error) {
                 // Completion can win the race with an abort. In that case the result is
                 // already available; return it instead of throwing and swallowing the event.
-                if (!isTerminalStatus(job.status)) throw error;
+                if (!cancelled && !isTerminalStatus(job.status)) throw error;
             } finally {
+                reg.activeWaits.delete(cancel);
                 job.waiters = Math.max(0, (job.waiters ?? 1) - 1);
                 // If completion won the race with timeout/abort, this tool result is the
                 // sole announcement. Otherwise the notifier remains armed for later.
@@ -173,6 +178,11 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             }
 
             if (isTerminalStatus(job.status)) return textResult(jobOutputText(job));
+            if (cancelled) {
+                return textResult(
+                    [...jobMetaLines(job), "", "Wait cancelled by user; task is still running and its completion notification remains armed."].join("\n")
+                );
+            }
             return textResult(
                 [...jobMetaLines(job), "", `Wait timed out after ${timeoutMs}ms; task is still running.`].join("\n")
             );

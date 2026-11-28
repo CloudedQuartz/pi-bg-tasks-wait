@@ -10,7 +10,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { BgRegistry } from "./registry.ts";
-import { pauseForeground } from "./registry.ts";
+import { pauseActiveTasks } from "./registry.ts";
 import { isTerminalStatus, type BgJob, type UiContext } from "./types.ts";
 import { readLastLine } from "./output.ts";
 
@@ -89,12 +89,12 @@ export function renderStatusPill(reg: BgRegistry, ctx: UiContext): void {
  * backgrounding makes the bash tool return; the turn ends and any queued
  * message drains at the natural turn boundary.
  */
-export function backgroundActiveForeground(reg: BgRegistry, ctx: UiContext): boolean {
-    if (!pauseForeground(reg, "manual")) {
-        ctx.ui.notify("No running foreground process to background.", "warning");
+export function backgroundActiveTasks(reg: BgRegistry, ctx: UiContext): boolean {
+    if (!pauseActiveTasks(reg, "manual")) {
+        ctx.ui.notify("No running foreground process or task wait to release.", "warning");
         return false;
     }
-    ctx.ui.notify("▶ Backgrounded — continuing.", "info");
+    ctx.ui.notify("▶ Continuing in the background.", "info");
     return true;
 }
 
@@ -149,16 +149,16 @@ export function registerUi(pi: ExtensionAPI, reg: BgRegistry): void {
     // must not be claimed (registering it triggers pi's startup "extension
     // shortcut conflict" diagnostic and breaks cursor-left in the editor).
     pi.registerShortcut("ctrl+shift+b", {
-        description: "Background the current foreground process",
+        description: "Background the current foreground process or cancel bg_wait",
         handler: (ctx: ExtensionContext) => {
-            backgroundActiveForeground(reg, ctx);
+            backgroundActiveTasks(reg, ctx);
         },
     });
 
     pi.registerCommand("bg", {
-        description: "Background the current foreground process",
+        description: "Background the current foreground process or cancel bg_wait",
         handler: async (_args, ctx) => {
-            backgroundActiveForeground(reg, ctx);
+            backgroundActiveTasks(reg, ctx);
         },
     });
 

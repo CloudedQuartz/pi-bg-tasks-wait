@@ -24,6 +24,7 @@ import {
 export class BgRegistry {
     jobs = new Map<string, BgJob>();
     foreground = new Map<string, (reason: BackgroundReason) => void>();
+    activeWaits = new Set<() => void>();
 
     /** Terminal jobs kept for bg_list/bg_output after eviction (ring buffer). */
     recentTerminal: BgJob[] = [];
@@ -118,11 +119,13 @@ export function forget(reg: BgRegistry, job: BgJob): void {
     }
 }
 
-/** Pause all foreground commands and clear their registry slots. */
-export function pauseForeground(reg: BgRegistry, reason: BackgroundReason): boolean {
-    if (reg.foreground.size === 0) return false;
+/** Release foreground commands and bg_wait calls without killing background tasks. */
+export function pauseActiveTasks(reg: BgRegistry, reason: BackgroundReason): boolean {
+    if (reg.foreground.size === 0 && reg.activeWaits.size === 0) return false;
     for (const pause of reg.foreground.values()) pause(reason);
+    for (const cancel of reg.activeWaits.values()) cancel();
     reg.foreground.clear();
+    reg.activeWaits.clear();
     return true;
 }
 

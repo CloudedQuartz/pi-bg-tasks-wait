@@ -256,6 +256,34 @@ void describe("bg_wait", () => {
         assert.ok(h.messages[0].content.includes("after-abort"));
     });
 
+    for (const [name, interrupt] of [
+        ["a steering message", (h: ReturnType<typeof startExtension>) => h.handlers.get("input")!({ streamingBehavior: "steer" }, uiCtx)],
+        ["Ctrl+Shift+B", (h: ReturnType<typeof startExtension>) => h.shortcuts.get("ctrl+shift+b")!(uiCtx)],
+    ] as const) {
+        void it(`${name} cancels bg_wait without killing the task`, async () => {
+            const h = startExtension();
+            await h.handlers.get("session_start")!({}, {});
+            const started = await h.tools.get("bash")!.execute(
+                "tc-wait-cancel",
+                { command: "sleep 0.5; echo after-wait-cancel", run_in_background: true },
+                undefined,
+                undefined,
+                uiCtx
+            );
+            const id = /with ID: (bash-[0-9a-z]{8})\./.exec(started.content[0].text)?.[1];
+            assert.ok(id);
+            const pending = h.tools.get("bg_wait")!.execute("tc-wait-cancel-2", { task_id: id }, undefined, undefined, uiCtx);
+            await sleep(20);
+            await interrupt(h);
+            const waited = await pending;
+            assert.ok(waited.content[0].text.includes("Status: running"));
+            assert.ok(waited.content[0].text.includes("Wait cancelled by user"));
+            await sleep(600);
+            assert.equal(h.messages.length, 1, "normal completion notification still fires");
+            assert.ok(h.messages[0].content.includes("after-wait-cancel"));
+        });
+    }
+
     void it("supports concurrent waiters without duplicate notifications", async () => {
         const h = startExtension();
         await h.handlers.get("session_start")!({}, {});
