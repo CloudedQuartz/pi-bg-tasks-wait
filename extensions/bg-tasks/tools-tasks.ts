@@ -10,6 +10,7 @@ import {
     isTerminalStatus,
     TASK_OUTPUT_TAIL_BYTES,
     type BgJob,
+    type UiContext,
 } from "./types.ts";
 import { ensureCompletionPromise, terminateJobSilently } from "./lifecycle.ts";
 import { markNotified } from "./notify.ts";
@@ -26,27 +27,29 @@ function textResult(text: string): { content: { type: "text"; text: string }[]; 
     return { content: [{ type: "text", text }], details: undefined };
 }
 
-/** Latch a terminal job's outcome as known (suppresses the
- *  <task-notification>) and evict it to the recent-terminal ring. */
-function latchTerminalOutcome(reg: BgRegistry, job: BgJob): void {
-    if (!isTerminalStatus(job.status)) return;
-    markNotified(job);
-    sweepNotifiedTerminal(reg);
+const taskIdSchema = Type.String({ description: "Task ID (from bash run_in_background or bg_list)" });
+
+/** Latch a terminal job's outcome as known and refresh the status pill. */
+function latchTerminalOutcome(reg: BgRegistry, job: BgJob, ctx?: UiContext): void {
+    if (isTerminalStatus(job.status)) {
+        markNotified(job);
+        sweepNotifiedTerminal(reg);
+    }
+    if (ctx) renderStatusPill(reg, ctx);
 }
 
 function jobOutputText(job: BgJob): string {
     const tail = stripAnsi(readBoundedTail(job.logPath, TASK_OUTPUT_TAIL_BYTES));
-    return [
-        ...jobMetaLines(job),
-        "",
+    return metaText(job, [
         "--- output tail (last 32 KiB) ---",
         tail,
         "",
         `Full log: ${job.logPath} (use the Read tool with offset/limit to page through it)`,
-    ].join("\n");
+    ].join("\n"));
 }
 
 async function waitForJob(job: BgJob, timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<void> {
+    if (isTerminalStatus(job.status)) return;
     const done = ensureCompletionPromise(job);
     if (timeoutMs === undefined && signal === undefined) {
         await done;
@@ -89,6 +92,10 @@ function jobMetaLines(job: BgJob): string[] {
     return lines;
 }
 
+function metaText(job: BgJob, message: string): string {
+    return [...jobMetaLines(job), "", message].join("\n");
+}
+
 /** Register bg_list / bg_output / bg_wait / bg_stop. */
 export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
     pi.registerTool({
@@ -117,15 +124,13 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             "through the full log file for more.",
         promptSnippet: "Read a background task's output tail",
         parameters: Type.Object({
-            task_id: Type.String({ description: "Task ID (from bash run_in_background or bg_list)" }),
+            task_id: taskIdSchema,
         }),
 
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const { task_id: taskId } = params as { task_id: string };
             const job = requireJob(reg, taskId);
-            latchTerminalOutcome(reg, job);
-            if (ctx) renderStatusPill(reg, ctx);
-
+            latchTerminalOutcome(reg, job, ctx);
             return textResult(jobOutputText(job));
         },
     });
@@ -142,7 +147,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             "If the wait times out or is aborted, the task keeps running and its normal completion notification remains armed.",
         ],
         parameters: Type.Object({
-            task_id: Type.String({ description: "Task ID (from bash run_in_background or bg_list)" }),
+            task_id: taskIdSchema,
             timeout_ms: Type.Optional(
                 Type.Integer({ minimum: 0, description: "Optional wait budget in milliseconds; omitted means wait indefinitely" })
             ),
@@ -151,11 +156,6 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
             const { task_id: taskId, timeout_ms: timeoutMs } = params as { task_id: string; timeout_ms?: number };
             const job = requireJob(reg, taskId);
-            if (isTerminalStatus(job.status)) {
-                latchTerminalOutcome(reg, job);
-                if (ctx) renderStatusPill(reg, ctx);
-                return textResult(jobOutputText(job));
-            }
 
             const controller = new AbortController();
             let cancelled = false;
@@ -173,19 +173,14 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
                 job.waiters = Math.max(0, (job.waiters ?? 1) - 1);
                 // If completion won the race with timeout/abort, this tool result is the
                 // sole announcement. Otherwise the notifier remains armed for later.
-                latchTerminalOutcome(reg, job);
-                if (ctx) renderStatusPill(reg, ctx);
+                latchTerminalOutcome(reg, job, ctx);
             }
 
             if (isTerminalStatus(job.status)) return textResult(jobOutputText(job));
             if (cancelled) {
-                return textResult(
-                    [...jobMetaLines(job), "", "Wait cancelled by user; task is still running and its completion notification remains armed."].join("\n")
-                );
+                return textResult(metaText(job, "Wait cancelled by user; task is still running and its completion notification remains armed."));
             }
-            return textResult(
-                [...jobMetaLines(job), "", `Wait timed out after ${timeoutMs}ms; task is still running.`].join("\n")
-            );
+            return textResult(metaText(job, `Wait timed out after ${timeoutMs}ms; task is still running.`));
         },
     });
 
@@ -196,7 +191,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             "Stop a running background task using Pi's native process cancellation. Returns the final status.",
         promptSnippet: "Stop a running background task",
         parameters: Type.Object({
-            task_id: Type.String({ description: "Task ID (from bash run_in_background or bg_list)" }),
+            task_id: taskIdSchema,
             reason: Type.Optional(
                 Type.String({ description: "Why the task is being stopped" })
             ),
@@ -207,11 +202,8 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             const job = requireJob(reg, taskId);
 
             if (isTerminalStatus(job.status)) {
-                latchTerminalOutcome(reg, job);
-                if (ctx) renderStatusPill(reg, ctx);
-                return textResult(
-                    [...jobMetaLines(job), "", `Task ${job.id} already ${job.status}.`].join("\n")
-                );
+                latchTerminalOutcome(reg, job, ctx);
+                return textResult(metaText(job, `Task ${job.id} already ${job.status}.`));
             }
 
             // Latch before cancellation so the exit handler stays silent.
@@ -221,9 +213,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
             // The native exit promise confirms the process is gone.
             if (ctx) renderStatusPill(reg, ctx);
 
-            return textResult(
-                [...jobMetaLines(job), "", `Task ${job.id} stopped.`].join("\n")
-            );
+            return textResult(metaText(job, `Task ${job.id} stopped.`));
         },
     });
 }

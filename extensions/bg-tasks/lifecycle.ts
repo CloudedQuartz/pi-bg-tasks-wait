@@ -1,37 +1,84 @@
-/**
- * Lifecycle helpers for background jobs: completion tracking, terminal state,
- * and notification ownership. Pi owns process execution and cancellation.
- */
+/** Background-job lifecycle and host-handle wiring. */
 
+import type { ProcessHostClient, HostTaskHandle } from "../../process-host/src/client.ts";
+import { markAnnouncedSync } from "../../process-host/src/durability.ts";
+import { completionLogError } from "../../process-host/src/log-errors.ts";
+import type { HostCompletion } from "../../process-host/src/protocol.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
     isTerminalStatus,
-    MAX_CONCURRENT_JOBS,
     type BgJob,
     type JobStatus,
+    type SpawnExit,
     type UiContext,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
-import { atConcurrencyLimit, forget } from "./registry.ts";
+import { createRunningJob, forget } from "./registry.ts";
 import { markNotified, sendTaskNotification } from "./notify.ts";
 import { renderStatusPill } from "./ui.ts";
 
-// --- Background-job orchestration ----------------------------------------
+type HostUpdateResult = Parameters<Parameters<HostTaskHandle["onUpdate"]>[0]>[0];
 
-/** Throw a standard error when no concurrency slot is free. */
-export function assertJobSlot(reg: BgRegistry): void {
-    if (atConcurrencyLimit(reg)) {
-        throw new Error(
-            `Max concurrent background jobs (${MAX_CONCURRENT_JOBS}) reached. ` +
-                `Stop or wait for existing jobs before starting new ones.`
-        );
-    }
+export function exitFromCompletion(completion: HostCompletion): SpawnExit {
+    if (completion.status === "killed") return { code: null, signal: "SIGKILL" };
+    return {
+        code: completion.status === "completed" ? completion.exitCode ?? 0 : completion.exitCode ?? 1,
+        signal: null,
+    };
 }
 
-/**
- * Wire a job's completion promise to the registry. Pi owns process execution;
- * this module owns only terminal state and notification.
- */
+/** Build the common BgJob wiring for a live or restored host task. */
+export function createHostJob(args: {
+    reg: BgRegistry;
+    client: ProcessHostClient;
+    handle: HostTaskHandle;
+    command: string;
+    toolCallId: string;
+    name?: string;
+    isBackgrounded?: boolean;
+    onUpdate?: (result: HostUpdateResult) => void;
+    stopError?: string;
+}): { job: BgJob; execution: Promise<HostUpdateResult> } {
+    const { reg, client, handle, command, toolCallId, name, isBackgrounded, onUpdate, stopError } = args;
+    const id = handle.id;
+    const abortController = new AbortController();
+    abortController.signal.addEventListener("abort", () => {
+        void handle.stop().catch((error) => console.error("[bg-tasks]", stopError ?? "task stop failed", error));
+    }, { once: true });
+    let job: BgJob | undefined;
+    const offUpdate = onUpdate
+        ? handle.onUpdate((update) => { if (!job?.isBackgrounded) onUpdate(update); })
+        : () => {};
+    job = createRunningJob({
+        id,
+        command,
+        logPath: handle.logPath,
+        toolCallId,
+        name,
+        isBackgrounded,
+        abortController,
+        exit: handle.done.then((completion) => {
+            const logError = completionLogError(completion);
+            if (logError !== undefined && job) job.logError = logError;
+            return exitFromCompletion(completion);
+        }),
+    });
+    job.promote = () => handle.promote().then(() => undefined);
+    job.persistNotified = () => {
+        markAnnouncedSync(client.hostKey, id);
+        void client.markAnnounced(id).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
+    };
+    const execution = handle.done.then((completion) => {
+        if (completion.error) throw new Error(completion.error);
+        if (!completion.result) throw new Error(`Command ${completion.status} without a result`);
+        return completion.result;
+    });
+    void execution.then(offUpdate, offUpdate);
+    reg.jobs.set(id, job);
+    return { job, execution };
+}
+
+/** Wire exit completion to terminal state and notification. */
 export function startBackgroundJob(args: {
     reg: BgRegistry;
     pi: Pick<ExtensionAPI, "sendMessage">;
@@ -41,6 +88,7 @@ export function startBackgroundJob(args: {
     const { reg, pi, ctx, job } = args;
     ensureCompletionPromise(job);
     void job.exit.then((result) => {
+        if (job.detached) return;
         completeJob({
             job,
             code: result.code,
@@ -49,36 +97,15 @@ export function startBackgroundJob(args: {
             pi,
             ctx,
         });
+    }, (error) => {
+        if (job.detached || isTerminalStatus(job.status)) return;
+        job.logError = error instanceof Error ? error.message : String(error);
+        completeJob({ job, code: 1, reg, pi, ctx });
     });
     renderStatusPill(reg, ctx);
 }
 
-/**
- * Flip a running foreground command into a tracked background job
- * (Ctrl+Shift+B / auto-bg timeout). Callers guard idempotency.
- */
-export function promoteToBackground(args: {
-    reg: BgRegistry;
-    ctx: UiContext;
-    job: BgJob;
-    toolCallId: string;
-}): void {
-    const { reg, ctx, job, toolCallId } = args;
-    reg.foreground.delete(toolCallId);
-    job.isBackgrounded = true;
-    renderStatusPill(reg, ctx);
-}
-
-// --- Terminal-state marking ----------------------------------------------
-
-/**
- * Standard completion flow after a job exits: markTerminal → notify →
- * status pill. The notification is sent the moment the job exits; a
- * successful send evicts the job from the live registry. Jobs whose outcome
- * is already known (killed silently, or read via bg_output/bg_stop) skip
- * the notification and linger until the lazy sweep in bg_list.
- * Idempotent — an already-terminal job is ignored.
- */
+/** Mark terminal, notify once if needed, and refresh the pill. */
 export function completeJob(args: {
     job: BgJob;
     code: number | null | undefined;
@@ -91,13 +118,12 @@ export function completeJob(args: {
     if (isTerminalStatus(args.job.status)) return;
     const finished = args.job;
     markTerminal(finished, statusFromExit(args.code, args.signal), args.code ?? undefined);
-    if (finished.isBackgrounded) sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
+    if (!finished.isBackgrounded) markNotified(finished);
+    else if (!finished.detached) sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
     renderStatusPill(args.reg, args.ctx);
 }
 
-/**
- * Mark a job terminal and resolve its donePromise. Idempotent.
- */
+/** Mark terminal and resolve waiters. Idempotent. */
 export function markTerminal(
     job: BgJob,
     status: JobStatus,
@@ -113,8 +139,7 @@ export function markTerminal(
     job.donePromise = undefined;
 }
 
-/** Map an exit result to a JobStatus: signal deaths are killed, code 0 is
- *  completed, and any other exit is failed. */
+/** Signals are killed; only exit code 0 is completed. */
 export function statusFromExit(
     code: number | null | undefined,
     signal?: NodeJS.Signals | null
@@ -131,8 +156,6 @@ export function ensureCompletionPromise(job: BgJob): Promise<void> {
     job.resolveDone = deferred.resolve;
     return deferred.promise;
 }
-
-// --- Stop path -------------------------------------------------------------
 
 export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: string): Promise<void> {
     markNotified(job);

@@ -28,7 +28,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test 'extensions/bg-tasks/test/*.test.ts'"
+    "test": "node --experimental-strip-types --test --test-concurrency=1 'extensions/bg-tasks/test/*.test.ts' 'process-host/test/*.test.ts'",
+    "bench": "node --experimental-strip-types process-host/bench/overhead.ts"
   },
   "repository": {
     "type": "git",

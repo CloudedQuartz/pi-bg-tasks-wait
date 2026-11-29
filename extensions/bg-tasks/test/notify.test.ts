@@ -58,7 +58,7 @@ void describe("escapeXml", () => {
 void describe("buildTaskNotification", () => {
     void it("carries task_id / status / command / exit_code / output_file / summary", () => {
         const job = mkJob({ logPath: "/nonexistent-tail.log" });
-        const xml = buildTaskNotification({ job, status: "completed", summary: "done" });
+        const xml = buildTaskNotification({ job, summary: "done" });
         assert.equal(
             xml,
             [
@@ -76,7 +76,7 @@ void describe("buildTaskNotification", () => {
 
     void it("omits exit_code when undefined and escapes element text", () => {
         const job = mkJob({ exitCode: undefined, command: "a <b> & c", logPath: "/nope.log" });
-        const xml = buildTaskNotification({ job, status: "failed", summary: "x & y" });
+        const xml = buildTaskNotification({ job, summary: "x & y" });
         assert.ok(!xml.includes("exit_code"));
         assert.ok(xml.includes("<command>a &lt;b&gt; &amp; c</command>"));
         assert.ok(xml.includes("<summary>x &amp; y</summary>"));
@@ -88,7 +88,7 @@ void describe("buildTaskNotification", () => {
             const logPath = join(dir, "t.log");
             writeFileSync(logPath, "line1\n\u001b[32mline2\u001b[0m\n");
             const job = mkJob({ logPath });
-            const xml = buildTaskNotification({ job, status: "completed", summary: "s" });
+            const xml = buildTaskNotification({ job, summary: "s" });
             assert.ok(xml.includes("<tail_preview>"));
             assert.ok(xml.includes("line2"), "tail content present");
             assert.ok(!xml.includes("[32m"), "ANSI escapes stripped");
@@ -99,7 +99,7 @@ void describe("buildTaskNotification", () => {
 
     void it("collapses multi-line commands to one line", () => {
         const job = mkJob({ command: "cd x &&\n  npm   run build", logPath: "/nope.log" });
-        const xml = buildTaskNotification({ job, status: "completed", summary: "s" });
+        const xml = buildTaskNotification({ job, summary: "s" });
         assert.ok(xml.includes("<command>cd x &amp;&amp; npm run build</command>"));
     });
 });

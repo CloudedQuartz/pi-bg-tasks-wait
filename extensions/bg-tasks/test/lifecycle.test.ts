@@ -126,6 +126,31 @@ void describe("terminateJobSilently — native cancellation suppresses notificat
 });
 
 void describe("startBackgroundJob — exit → completeJob", () => {
+    void it("turns a rejected host exit into a visible failed job", async () => {
+        const { reg, pi, messages } = harness();
+        let rejectExit!: (error: Error) => void;
+        const exit = new Promise<SpawnExit>((_resolve, reject) => { rejectExit = reject; });
+        const job = createRunningJob({
+            id: newJobId(reg),
+            command: "sleep 30",
+            logPath: "/tmp/pi-bg-tasks/host-lost.log",
+            toolCallId: "tc-host-lost",
+            exit,
+            abortController: new AbortController(),
+        });
+        add(reg, job);
+        startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job });
+        const done = job.donePromise;
+        rejectExit(new Error("process host disconnected"));
+        await done;
+        await Promise.resolve();
+        assert.equal(job.status, "failed");
+        assert.equal(job.exitCode, 1);
+        assert.equal(job.logError, "process host disconnected");
+        assert.equal(messages.length, 1);
+        assert.match(String((messages[0] as { content?: string }).content), /process host disconnected/);
+    });
+
     void it("a finishing job completes and notifies", async () => {
         const { reg, pi, messages } = harness();
         let resolveExit!: (result: SpawnExit) => void;

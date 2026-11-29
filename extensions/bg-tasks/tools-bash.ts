@@ -1,33 +1,24 @@
-/**
- * Pi's native bash tool with background promotion.
- *
- * Foreground execution, shell selection, PI_* environment, output truncation,
- * renderers, cancellation, and process-tree cleanup all come from Pi. This
- * module adds only task ids, full-log capture, auto/manual backgrounding,
- * waiting, and completion notifications.
- */
+/** Pi's native bash tool plus background promotion and notifications. */
 
 import {
     createBashToolDefinition,
-    createLocalBashOperations,
     type AgentToolUpdateCallback,
-    type BashOperations,
     type ExtensionAPI,
     type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { appendFileSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { BgRegistry, createRunningJob, logPathFor, newJobId } from "./registry.ts";
+import { BgRegistry, atConcurrencyLimit, newJobId } from "./registry.ts";
 import {
     DEFAULT_TIMEOUT_MS,
     HINT_DELAY_MS,
-    LOG_DIR,
+    MAX_CONCURRENT_JOBS,
     type BackgroundReason,
-    type SpawnExit,
+    type BgJob,
 } from "./types.ts";
-import { assertJobSlot, promoteToBackground, startBackgroundJob } from "./lifecycle.ts";
+import { createHostJob, startBackgroundJob } from "./lifecycle.ts";
 import { unwrapSandboxCommand } from "./unwrap.ts";
-import { clearBackgroundHint, showBackgroundHint } from "./ui.ts";
+import { clearBackgroundHint, renderStatusPill, showBackgroundHint } from "./ui.ts";
+import type { BgHostSession } from "./host-session.ts";
 
 const bashParamSchema = Type.Object({
     command: Type.String({ description: "Shell command to run" }),
@@ -65,11 +56,23 @@ function backgroundResult(jobId: string, logPath: string, reason?: BackgroundRea
     return `${head} Output is being written to: ${logPath}\n${NO_WAIT_HINT}`;
 }
 
+interface LaunchArgs {
+    toolCallId: string;
+    command: string;
+    displayCommand: string;
+    name?: string;
+    ctx: ExtensionToolContext;
+    reg: BgRegistry;
+    pi: ExtensionAPI;
+    host: BgHostSession;
+}
+
 /** Register Pi's bash definition with background promotion added. */
 export function registerBashTool(
     pi: ExtensionAPI,
     reg: BgRegistry,
     originalBash: ReturnType<typeof createBashToolDefinition>,
+    host: BgHostSession,
 ): void {
     pi.registerTool({
         ...originalBash,
@@ -93,9 +96,21 @@ export function registerBashTool(
             if (p.timeout !== undefined && (!Number.isFinite(p.timeout) || p.timeout <= 0)) {
                 throw new Error("Invalid timeout: must be a finite number of seconds");
             }
-            assertJobSlot(reg);
+            if (atConcurrencyLimit(reg)) {
+                throw new Error(
+                    `Max concurrent background jobs (${MAX_CONCURRENT_JOBS}) reached. ` +
+                    `Stop or wait for existing jobs before starting new ones.`
+                );
+            }
             const displayCommand = unwrapSandboxCommand(p.command);
-            if (p.run_in_background) return startBackground({ toolCallId, command: p.command, displayCommand, name: p.description, ctx, reg, pi });
+            if (p.run_in_background) {
+                const { job, execution } = await startExecution({
+                    toolCallId: toolCallId, command: p.command, displayCommand, name: p.description, ctx, reg, pi, host,
+                    isBackgrounded: true,
+                });
+                void execution.catch(() => {});
+                return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath) }], details: undefined };
+            }
             return runForeground({
                 toolCallId,
                 command: p.command,
@@ -107,102 +122,57 @@ export function registerBashTool(
                 ctx,
                 reg,
                 pi,
+                host,
             });
         },
     });
 }
 
-function startExecution(args: {
-    toolCallId: string;
-    command: string;
-    displayCommand: string;
-    name?: string;
-    ctx: ExtensionToolContext;
-    reg: BgRegistry;
-    pi: ExtensionAPI;
+async function startExecution(args: LaunchArgs & {
     isBackgrounded: boolean;
     onUpdate?: AgentToolUpdateCallback;
 }) {
-    const { toolCallId, command, displayCommand, name, ctx, reg, pi, isBackgrounded, onUpdate } = args;
+    const { toolCallId, command, displayCommand, name, ctx, reg, pi, host, isBackgrounded, onUpdate } = args;
     const settings = pi.getSettings();
-    const nativeOperations = createLocalBashOperations({ shellPath: settings.shellPath });
     const id = newJobId(reg);
-    const logPath = logPathFor(id);
-    mkdirSync(LOG_DIR, { recursive: true });
-    writeFileSync(logPath, "");
-
-    let resolveExit!: (result: SpawnExit) => void;
-    const exit = new Promise<SpawnExit>((resolve) => { resolveExit = resolve; });
-    const abortController = new AbortController();
-    const job = createRunningJob({
+    const client = host.host;
+    const handle = await client.start({
         id,
+        command,
+        displayCommand,
+        cwd: ctx.cwd,
+        shellPath: settings.shellPath,
+        commandPrefix: settings.shellCommandPrefix,
+        promoted: isBackgrounded,
+        ownerSessionId: host.ownerSessionId,
+        session: {
+            sessionId: ctx.sessionManager.getSessionId(),
+            sessionFile: ctx.sessionManager.getSessionFile(),
+            provider: ctx.model?.provider,
+            model: ctx.model?.id,
+            thinkingLevel: ctx.thinkingLevel,
+        },
+    });
+    const { job, execution } = createHostJob({
+        reg,
+        client,
+        handle,
         command: displayCommand,
-        logPath,
         toolCallId,
-        exit,
-        abortController,
         name,
         isBackgrounded,
+        onUpdate,
     });
-
-    const operations: BashOperations = {
-        exec(command, cwd, options) {
-            const result = nativeOperations.exec(command, cwd, {
-                ...options,
-                timeout: undefined,
-                signal: abortController.signal,
-                onData(data) {
-                    try { appendFileSync(logPath, data); }
-                    catch (error) { job.logError = error instanceof Error ? error.message : String(error); }
-                    options.onData(data);
-                },
-            });
-            return result.then(
-                ({ exitCode }) => {
-                    resolveExit({ code: exitCode, signal: null });
-                    return { exitCode };
-                },
-                (error) => {
-                    const message = error instanceof Error ? error.message : String(error);
-                    const aborted = message === "aborted";
-                    resolveExit({ code: aborted ? null : 1, signal: aborted ? "SIGKILL" : null });
-                    throw error;
-                },
-            );
-        },
-    };
-
-    const definition = createBashToolDefinition(ctx.cwd, {
-        operations,
-        commandPrefix: settings.shellCommandPrefix,
-        exposeSessionEnvironment: true,
-    });
-    reg.jobs.set(id, job);
     startBackgroundJob({ reg, pi, ctx, job });
-    const execution = definition.execute(toolCallId, { command, timeout: undefined }, abortController.signal,
-        isBackgrounded ? undefined : (update) => { if (!job.isBackgrounded) onUpdate?.(update); }, ctx);
     return { job, execution };
 }
 
-async function runForeground(args: {
-    toolCallId: string;
-    command: string;
-    displayCommand: string;
-    name?: string;
+async function runForeground(args: LaunchArgs & {
     timeoutMs: number;
     signal: AbortSignal | undefined;
     onUpdate: AgentToolUpdateCallback | undefined;
-    ctx: ExtensionToolContext;
-    reg: BgRegistry;
-    pi: ExtensionAPI;
 }) {
-    const { toolCallId, command, displayCommand, name, timeoutMs, signal, onUpdate, ctx, reg, pi } = args;
-    const { job, execution } = startExecution({
-        toolCallId, command, displayCommand, name, ctx, reg, pi,
-        isBackgrounded: false,
-        onUpdate,
-    });
-
+    const { toolCallId, command, displayCommand, name, timeoutMs, signal, onUpdate, ctx, reg, pi, host } = args;
     let pauseRequested = false;
     let pauseResolve: ((reason: BackgroundReason) => void) | undefined;
     const pausePromise = new Promise<BackgroundReason>((resolve) => { pauseResolve = resolve; });
@@ -210,15 +180,22 @@ async function runForeground(args: {
         pauseRequested = true;
         pauseResolve?.(reason);
     };
+    // Register before host startup so Ctrl+Shift+B / steering / timeout can
+    // release a command even while the reusable host is still warming up.
     reg.foreground.set(toolCallId, requestPause);
 
-    const onTurnAbort = () => { if (!pauseRequested) job.abortController.abort(); };
+    let job: BgJob | undefined;
+    let turnAborted = false;
+    const onTurnAbort = () => {
+        turnAborted = true;
+        if (!pauseRequested) job?.abortController.abort();
+    };
     if (signal?.aborted) onTurnAbort();
     else signal?.addEventListener("abort", onTurnAbort, { once: true });
 
     let hintShown = false;
     const hintTimer = setTimeout(() => {
-        if (pauseRequested || job.status !== "running") return;
+        if (pauseRequested || job?.status !== "running") return;
         showBackgroundHint(ctx);
         hintShown = true;
     }, HINT_DELAY_MS);
@@ -227,6 +204,15 @@ async function runForeground(args: {
     timeoutTimer?.unref();
 
     try {
+        const started = await startExecution({
+            toolCallId, command, displayCommand, name, ctx, reg, pi, host,
+            isBackgrounded: false,
+            onUpdate,
+        });
+        job = started.job;
+        const execution = started.execution;
+        if (turnAborted && !pauseRequested) job.abortController.abort();
+
         const race = await Promise.race([
             execution.then((result) => ({ kind: "completed" as const, result })),
             pausePromise.then((reason) => ({ kind: "background" as const, reason })),
@@ -235,7 +221,14 @@ async function runForeground(args: {
         if (job.status !== "running") return execution;
 
         signal?.removeEventListener("abort", onTurnAbort);
-        promoteToBackground({ reg, ctx, job, toolCallId });
+        try {
+            await job.promote?.();
+        } catch (error) {
+            job.abortController.abort();
+            throw error;
+        }
+        job.isBackgrounded = true;
+        renderStatusPill(reg, ctx);
         void execution.catch(() => {});
         return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath, race.reason) }], details: undefined };
     } finally {
@@ -244,27 +237,6 @@ async function runForeground(args: {
         signal?.removeEventListener("abort", onTurnAbort);
         if (hintShown) clearBackgroundHint(ctx);
         reg.foreground.delete(toolCallId);
-        if (!job.isBackgrounded) {
-            reg.jobs.delete(job.id);
-            try { unlinkSync(job.logPath); } catch { /* best-effort */ }
-        }
+        if (job && !job.isBackgrounded) reg.jobs.delete(job.id);
     }
-}
-
-function startBackground(args: {
-    toolCallId: string;
-    command: string;
-    displayCommand: string;
-    name?: string;
-    ctx: ExtensionToolContext;
-    reg: BgRegistry;
-    pi: ExtensionAPI;
-}) {
-    const { toolCallId, command, displayCommand, name, ctx, reg, pi } = args;
-    const { job, execution } = startExecution({
-        toolCallId, command, displayCommand, name, ctx, reg, pi,
-        isBackgrounded: true,
-    });
-    void execution.catch(() => {});
-    return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath) }], details: undefined };
 }

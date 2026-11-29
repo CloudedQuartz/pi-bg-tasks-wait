@@ -1,36 +1,12 @@
-/**
- * Undo the sandbox extension's command wrapping for DISPLAY purposes.
- *
- * The sandbox extension (tool_call input mutation) rewrites bash commands to
- * `env SANDBOX_RUNTIME=1 ... /usr/bin/sandbox-exec -p '<profile>' <shell> -c
- * '<original>'` before this extension's bash tool executes them. Execution
- * must use the wrapped form, but job.command feeds every display surface
- * (notifications, bg_list, bg_output, status pill) — showing the ~15 KB
- * wrapped blob there pollutes the conversation and leaks the per-session
- * proxy auth token into session logs.
- *
- * This module recovers the original command from the wrapped form so the
- * job registry can store the human-readable command. Detection is fully
- * structural and conservative: any deviation from the expected shape
- * returns the input unchanged (worst case = status quo display).
- *
- * The parse targets the exact quote() format of the pinned
- * @anthropic-ai/sandbox-runtime (bare words or single-quoted args, `'`
- * escaped as `'"'"'`, args joined with single spaces). Linux bubblewrap
- * wrapping has a different shape and is intentionally not unwrapped.
- */
+/** Recover the original command from macOS sandbox wrapping for display only.
+ *  Execution keeps the wrapped form; unmatched input is returned unchanged. */
 
 /** Sentinel env assignment the runtime always injects first. */
 const SANDBOX_MARKER = "SANDBOX_RUNTIME=1";
 /** sandbox-exec binary the runtime invokes on macOS. */
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
-/**
- * Split a string produced by the runtime's quote() back into its argument
- * list. Returns null on any construct quote() never emits (double quotes,
- * backslashes, unbalanced quotes, consecutive spaces) — callers then treat
- * the command as not unwrappable.
- */
+/** Parse the runtime's quote() format, rejecting unsupported syntax. */
 export function parseShellWords(s: string): string[] | null {
     const words: string[] = [];
     let cur = "";
@@ -76,10 +52,7 @@ export function parseShellWords(s: string): string[] | null {
     return words;
 }
 
-/**
- * Recover the original command from a sandbox-runtime-wrapped command.
- * Returns the input unchanged when it is not (recognizably) wrapped.
- */
+/** Recover a recognized sandbox-wrapped command, else return the input. */
 export function unwrapSandboxCommand(command: string): string {
     if (!command.startsWith("env ")) return command;
     if (!command.includes(SANDBOX_MARKER)) return command;

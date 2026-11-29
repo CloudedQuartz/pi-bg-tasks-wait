@@ -1,15 +1,9 @@
-/**
- * Bounded log-file reads and ANSI/control-character stripping.
- */
+/** Bounded log reads and ANSI/control-character stripping. */
 
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 
-/**
- * Read the tail of a log file, bounded by maxBytes. Only the last maxBytes
- * bytes are read (O(maxBytes), not O(fileSize)). Opens once and fstats the
- * descriptor — no separate path-stat, so no stat-then-read race.
- */
+/** Read at most maxBytes from the tail without a stat/read race. */
 export function readBoundedTail(logPath: string, maxBytes: number): string {
     let fd: number;
     try {
@@ -44,9 +38,7 @@ export function stripAnsi(s: string): string {
     return stripVTControlCharacters(s).replace(CONTROL_CHARS, "");
 }
 
-/** The last non-empty line of a log's tail, ANSI-stripped, with `\r`
- *  progress-bar redraws collapsed to their final segment. Returns "" when
- *  there's no output yet. */
+/** Last non-empty line, with progress redraws collapsed. */
 export function readLastLine(logPath: string, scanBytes = 2_048): string {
     const tail = readBoundedTail(logPath, scanBytes);
     if (tail === "(no output yet)") return "";

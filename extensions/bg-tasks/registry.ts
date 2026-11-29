@@ -1,20 +1,10 @@
-/**
- * The job registry — the single source of truth for every running or
- * recently-terminal background job. Purely in-memory: no persistence, no
- * revival across sessions.
- *
- * Also owns ID generation, the log-path convention, and the stale-log sweep.
- */
+/** In-memory job registry and task-id generation. */
 
 import { randomInt } from "node:crypto";
-import { readdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
 import {
     isTerminalStatus,
-    LOG_DIR,
     MAX_CONCURRENT_JOBS,
     RECENT_TERMINAL_KEEP,
-    STALE_LOG_MAX_AGE_MS,
     type BgJob,
     type BackgroundReason,
     type SpawnExit,
@@ -35,16 +25,9 @@ export class BgRegistry {
     nonInteractive = false;
 }
 
-// --- ID generation -------------------------------------------------------
-
 const ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 
-/**
- * Task IDs: `bash-` plus 8 random base36 chars from crypto.randomInt
- * (uniform — no modulo bias). Random (not sequential) so an id is
- * unguessable and collision-improbable across sessions; a collision against
- * the live registry simply regenerates.
- */
+/** `bash-` plus eight uniform random base36 characters. */
 export function newJobId(reg?: BgRegistry): string {
     let id: string;
     do {
@@ -53,16 +36,11 @@ export function newJobId(reg?: BgRegistry): string {
             suffix += ID_ALPHABET[randomInt(0, ID_ALPHABET.length)];
         }
         id = `bash-${suffix}`;
-    } while (reg?.jobs.has(id));
+    } while (reg?.jobs.has(id) || reg?.recentTerminal.some((job) => job.id === id));
     return id;
 }
 
-export function logPathFor(jobId: string): string {
-    return join(LOG_DIR, `${jobId}.log`);
-}
-
-/** Build a fresh running BgJob. Centralizes the job shape so construction
- *  sites don't drift. */
+/** Build a fresh running job. */
 export function createRunningJob(args: {
     id: string;
     command: string;
@@ -87,8 +65,6 @@ export function createRunningJob(args: {
     };
 }
 
-// --- Registry mutations --------------------------------------------------
-
 /** Add a job to the live registry. */
 export function add(reg: BgRegistry, job: BgJob): BgJob {
     reg.jobs.set(job.id, job);
@@ -105,10 +81,7 @@ export function atConcurrencyLimit(reg: BgRegistry): boolean {
     return false;
 }
 
-/**
- * Remove a terminal job from the live map, push it onto the recent-terminal
- * ring, and update lifetime counters.
- */
+/** Evict to the recent-terminal ring and update lifetime counters. */
 export function forget(reg: BgRegistry, job: BgJob): void {
     if (!reg.jobs.delete(job.id)) return;
     if (job.status === "completed") reg.completedCount++;
@@ -129,41 +102,14 @@ export function pauseActiveTasks(reg: BgRegistry, reason: BackgroundReason): boo
     return true;
 }
 
-/** Look up a job by ID — first the live registry, then the recent-terminal
- *  ring for jobs that already finished and were evicted. */
+/** Live jobs first, then recently evicted terminal jobs. */
 export function findJob(reg: BgRegistry, jobId: string): BgJob | undefined {
     return reg.jobs.get(jobId) ?? reg.recentTerminal.find((j) => j.id === jobId);
 }
 
-/** Evict terminal jobs whose outcome was already surfaced (notified latch
- *  set) from the live map — the lazy sweep run by bg_list so kill/read paths
- *  don't leave permanent entries behind. */
+/** Lazily evict terminal jobs whose outcome was already surfaced. */
 export function sweepNotifiedTerminal(reg: BgRegistry): void {
     for (const job of [...reg.jobs.values()]) {
         if (isTerminalStatus(job.status) && job.notified) forget(reg, job);
-    }
-}
-
-// --- Stale-log sweep -----------------------------------------------------
-
-/** Delete logs older than 24h. Best-effort; runs on session_start. */
-export function sweepStaleLogs(now = Date.now()): void {
-    let names: string[];
-    try {
-        names = readdirSync(LOG_DIR);
-    } catch {
-        return; // no log dir yet
-    }
-    for (const name of names) {
-        if (!name.endsWith(".log")) continue;
-        const path = join(LOG_DIR, name);
-        try {
-            const { mtimeMs } = statSync(path);
-            if (now - mtimeMs > STALE_LOG_MAX_AGE_MS) {
-                unlinkSync(path);
-            }
-        } catch {
-            /* raced with another process — skip */
-        }
     }
 }

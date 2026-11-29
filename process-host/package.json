@@ -1,0 +1,16 @@
+{
+  "name": "@cloudedquartz/pi-bg-tasks-process-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Detached native Pi bash execution host for pi-bg-tasks-wait",
+  "scripts": {
+    "test": "node --experimental-strip-types --test 'test/*.test.ts'",
+    "bench": "node --experimental-strip-types bench/overhead.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "license": "MIT",
+  "type": "module"
+}
