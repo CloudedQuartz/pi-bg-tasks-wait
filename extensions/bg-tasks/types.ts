@@ -46,12 +46,16 @@ export interface BgJob {
     stopReason?: string;
     /** Full-log writes are best effort; failures are surfaced in tool output. */
     logError?: string;
+    /** Host/native execution failure surfaced when no log error is available. */
+    error?: string;
     /** Promote this host-backed execution without restarting it. */
     promote?: () => Promise<void>;
     /** Persist the exactly-once notification latch across client restarts. */
-    persistNotified?: () => void;
+    persistNotified?: () => boolean | void;
     /** Detach an old session's completion callback during handoff. */
     detached?: boolean;
+    /** Restored terminal outcomes are listed separately from this session's recent work. */
+    restored?: boolean;
 }
 
 export type BackgroundReason = "manual" | "timeout" | "steer";

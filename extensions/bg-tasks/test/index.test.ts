@@ -11,6 +11,8 @@ import { execSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostPaths, readJson, resolveHostKey } from "../../../process-host/src/paths.ts";
+import { ProcessHostClient } from "../../../process-host/src/client.ts";
 import extension from "../index.ts";
 import { TASK_NOTIFICATION } from "../types.ts";
 
@@ -48,9 +50,10 @@ type ShortcutHandler = (ctx: unknown) => Promise<void> | void;
 type EventHandler = (data: unknown) => void;
 
 let sessionCounter = 0;
+const runId = `${process.pid}-${Date.now()}`;
 
 function makePi(options: { sessionId?: string; sessionFile?: string } = {}) {
-    const sessionId = options.sessionId ?? `bg-tasks-test-${++sessionCounter}`;
+    const sessionId = options.sessionId ?? `bg-tasks-test-${runId}-${++sessionCounter}`;
     const sessionManager = {
         getSessionId: () => sessionId,
         getSessionFile: () => options.sessionFile,
@@ -169,6 +172,25 @@ void describe("registration surface", () => {
 });
 
 void describe("bash run_in_background → completion notification", () => {
+    void it("reports host loss as a failed task instead of hanging", { timeout: 10_000 }, async () => {
+        const h = await startSession();
+        const id = await startBackground(h, "sleep 30");
+        const key = await resolveHostKey(undefined, h.sessionId);
+        const meta = await readJson<{ pid: number }>(hostPaths(key).metaPath);
+        assert.ok(meta?.pid);
+        process.kill(meta.pid, "SIGKILL");
+        await waitForMessages(h);
+        const notification = h.messages.find((message) =>
+            message.customType === TASK_NOTIFICATION && message.content.includes(`<task_id>${id}</task_id>`)
+        );
+        assert.ok(notification?.content.includes("<status>failed</status>"));
+        assert.ok(notification);
+        assert.match(notification.content, /Process host disconnected/);
+        const snapshot = await new ProcessHostClient(key).readSnapshot(id);
+        assert.equal(snapshot?.status, "failed");
+        assert.equal(snapshot?.announced, true);
+    });
+
     void it("starts a job, and its exit delivers a <task-notification>", async () => {
         const h = await startSession();
         const id = await startBackground(h, "echo hello-bg");
@@ -573,7 +595,6 @@ void describe("subagent task handoff", () => {
             assert.ok(!parentList.content[0].text.includes(childTaskId), "child tasks stay private until adoption");
 
             await child.handlers.get("session_shutdown")!({ reason: "quit" }, {});
-            parent.events.emit("subagents:child:disposed", { sessionId: childId });
             const deadline = Date.now() + 3_000;
             let adoptedList = "";
             while (Date.now() < deadline) {
@@ -582,6 +603,7 @@ void describe("subagent task handoff", () => {
                 await sleep(20);
             }
             assert.ok(adoptedList.includes(childTaskId), "parent registry adopts the child task");
+            parent.events.emit("subagents:child:disposed", { sessionId: childId });
 
             await sleep(2_500);
             const adoptedNotifications = parent.messages.filter((message) =>

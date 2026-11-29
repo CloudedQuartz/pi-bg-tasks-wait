@@ -18,7 +18,7 @@ export default function (pi: ExtensionAPI): void {
     // The unwrapped definition preserves Pi's native renderers.
     const originalBash = createBashToolDefinition(process.cwd());
     registerBashTool(pi, reg, originalBash, host);
-    registerTaskTools(pi, reg);
+    registerTaskTools(pi, reg, host);
 
     registerUi(pi, reg);
 
@@ -29,11 +29,13 @@ export default function (pi: ExtensionAPI): void {
     });
 
     // Register child lineage before its session header may be flushed.
-    const unsubscribeSubagentCreated = pi.events?.on("subagents:child:session-created", (data) => {
+    const registerChildLineage = (data: unknown) => {
         const event = data as { sessionId?: unknown; parentSessionId?: unknown };
         if (typeof event.sessionId !== "string" || typeof event.parentSessionId !== "string") return;
         registerSubagentSession(event.sessionId, event.parentSessionId);
-    });
+    };
+    const unsubscribeSubagentCreated = pi.events?.on("subagents:child:session-created", registerChildLineage);
+    const unsubscribeSubagentBound = pi.events?.on("subagents:child:bound", registerChildLineage);
     const unsubscribeSubagentDisposed = pi.events?.on("subagents:child:disposed", (data) => {
         const event = data as { sessionId?: unknown };
         if (typeof event.sessionId !== "string" || !sessionContext) return;
@@ -52,6 +54,7 @@ export default function (pi: ExtensionAPI): void {
 
     pi.on("session_shutdown", async () => {
         unsubscribeSubagentCreated?.();
+        unsubscribeSubagentBound?.();
         unsubscribeSubagentDisposed?.();
         sessionContext = undefined;
         // Release local waiters before the old extension context goes away.

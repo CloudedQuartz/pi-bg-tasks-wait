@@ -21,7 +21,8 @@ import type {
     StartTaskRequest,
 } from "./protocol.ts";
 import { snapshotLogError } from "./log-errors.ts";
-import { writeTaskMetadata } from "./durability.ts";
+import { updateTaskMetadata } from "./durability.ts";
+import { HOST_PROTOCOL_VERSION } from "./protocol.ts";
 
 interface PendingRequest {
     resolve: (message: HostMessage) => void;
@@ -38,7 +39,7 @@ export interface HostTaskHandle {
     logPath: string;
     readonly done: Promise<HostCompletion>;
     promote(): Promise<HostTaskSnapshot>;
-    stop(): Promise<HostCompletion>;
+    stop(reason?: string): Promise<HostCompletion>;
     onUpdate(callback: (result: AgentToolResult<any>) => void): () => void;
 }
 
@@ -59,6 +60,7 @@ function completionFromSnapshot(snapshot: HostTaskSnapshot): HostCompletion {
         ...(snapshot.result === undefined ? {} : { result: snapshot.result }),
         ...(snapshot.error === undefined ? {} : { error: snapshot.error }),
         ...(logError === undefined ? {} : { logError }),
+        ...(snapshot.stopReason === undefined ? {} : { stopReason: snapshot.stopReason }),
     };
 }
 
@@ -82,7 +84,7 @@ export class ProcessHostClient {
 
     async start(task: StartTaskRequest): Promise<HostTaskHandle> {
         const snapshot = (await this.rpc("start", "started", { task })).snapshot;
-        this.lastUpdateSeq.set(task.id, snapshot.lastUpdateSeq);
+        this.lastUpdateSeq.set(task.id, Math.max(this.lastUpdateSeq.get(task.id) ?? 0, snapshot.lastUpdateSeq));
         return this.handle(task.id, snapshot.logPath);
     }
 
@@ -106,7 +108,7 @@ export class ProcessHostClient {
                 return done;
             },
             promote: () => this.promote(taskId),
-            stop: () => this.stop(taskId),
+            stop: (reason) => this.stop(taskId, reason),
             onUpdate: (callback) => this.onUpdate(taskId, callback),
         };
     }
@@ -129,8 +131,8 @@ export class ProcessHostClient {
         return (await this.rpc("promote", "promoted", { taskId })).snapshot;
     }
 
-    async stop(taskId: string): Promise<HostCompletion> {
-        return completionFromSnapshot((await this.rpc("stop", "stopped", { taskId })).snapshot);
+    async stop(taskId: string, reason?: string): Promise<HostCompletion> {
+        return completionFromSnapshot((await this.rpc("stop", "stopped", { taskId, ...(reason === undefined ? {} : { reason }) })).snapshot);
     }
 
     async markAnnounced(taskId: string): Promise<void> {
@@ -147,9 +149,10 @@ export class ProcessHostClient {
     }
 
     private async latchAnnouncedOnDisk(taskId: string): Promise<void> {
-        const snapshot = await this.readSnapshot(taskId);
-        if (!snapshot || snapshot.status === "running") return;
-        await writeTaskMetadata(this.hostKey, taskId, { ...snapshot, announced: true });
+        await updateTaskMetadata(this.hostKey, taskId, (snapshot) => {
+            if (snapshot.status === "running") throw new Error(`Task is still running: ${taskId}`);
+            return snapshot.announced ? snapshot : { ...snapshot, announced: true };
+        });
     }
 
     async wait(taskId: string, signal?: AbortSignal): Promise<HostCompletion> {
@@ -201,7 +204,7 @@ export class ProcessHostClient {
                 signal.addEventListener("abort", onAbort, { once: true });
             }
             try {
-                watcher = watch(taskPaths(this.hostKey, taskId).statusPath, () => void check());
+                watcher = watch(taskPaths(this.hostKey, taskId).statusPath, () => void check().catch(fail));
             } catch {
                 watcher = undefined;
             }
@@ -267,15 +270,27 @@ export class ProcessHostClient {
             if (this.socket && !this.socket.destroyed) await this.detachRequest(ownerSessionId);
             return;
         }
-        if (!this.socket || this.socket.destroyed) {
-            if (!existsSync(hostPaths(this.hostKey).socketPath)) {
-                await this.adoptPersistedTasks(ownerSessionId, adoptToSessionId);
-                return;
+        let detachError: unknown;
+        try {
+            if (!this.socket || this.socket.destroyed) {
+                if (!existsSync(hostPaths(this.hostKey).socketPath)) {
+                    await this.adoptPersistedTasks(ownerSessionId, adoptToSessionId);
+                    return;
+                }
+                await this.ensureConnected();
             }
-            await this.ensureConnected();
+            await this.detachRequest(ownerSessionId, adoptToSessionId);
+        } catch (error) {
+            detachError = error;
+        } finally {
+            this.disconnect();
         }
-        await this.detachRequest(ownerSessionId, adoptToSessionId);
-        await this.adoptPersistedTasks(ownerSessionId, adoptToSessionId);
+        try {
+            await this.adoptPersistedTasks(ownerSessionId, adoptToSessionId);
+        } catch (error) {
+            detachError ??= error;
+        }
+        if (detachError !== undefined) throw detachError;
     }
 
     private async detachRequest(ownerSessionId?: string, adoptToSessionId?: string): Promise<void> {
@@ -292,9 +307,11 @@ export class ProcessHostClient {
         const snapshots = await this.listTasks();
         await Promise.all(snapshots
             .filter((snapshot) => snapshot.ownerSessionId === ownerSessionId && snapshot.promoted)
-            .map(async (snapshot) => {
-                await writeTaskMetadata(this.hostKey, snapshot.id, { ...snapshot, ownerSessionId: adoptToSessionId });
-            }));
+            .map((snapshot) => updateTaskMetadata(this.hostKey, snapshot.id, (current) =>
+                current.ownerSessionId === ownerSessionId && current.promoted
+                    ? { ...current, ownerSessionId: adoptToSessionId }
+                    : current
+            )));
     }
 
     async shutdown(keepPromoted = true, adoptToSessionId?: string): Promise<void> {
@@ -303,6 +320,7 @@ export class ProcessHostClient {
             await this.rpc("shutdown", "shutdown-complete", {
                 keepPromoted,
                 ...(adoptToSessionId === undefined ? {} : { adoptToSessionId }),
+                ...(this.ownerSessionId === undefined ? {} : { ownerSessionId: this.ownerSessionId }),
             });
         } catch (error) {
             // The host closes the socket immediately after acknowledging. A
@@ -382,7 +400,7 @@ export class ProcessHostClient {
             }
         }
         await this.spawnHost();
-        const deadline = Date.now() + 10_000;
+        const deadline = Date.now() + 15_000;
         let lastError: unknown;
         while (Date.now() < deadline) {
             if (!existsSync(hostPaths(this.hostKey).socketPath)) {
@@ -397,7 +415,8 @@ export class ProcessHostClient {
                 await new Promise((resolve) => setTimeout(resolve, 50));
             }
         }
-        throw lastError instanceof Error ? lastError : new Error("Could not connect to process host");
+        const detail = lastError instanceof Error ? `: ${lastError.message}` : "";
+        throw new Error(`Could not connect to process host${detail}. See ${hostPaths(this.hostKey).logPath}`);
     }
 
     private connectSocket(): Promise<void> {
@@ -413,7 +432,7 @@ export class ProcessHostClient {
             const timer = setTimeout(() => {
                 socket.destroy();
                 finish(new Error("Timed out connecting to process host"));
-            }, 1_000);
+            }, 2_000);
             const lines = createInterface({ input: socket });
             lines.on("error", () => socket.destroy());
             lines.on("line", (line) => {
@@ -424,6 +443,12 @@ export class ProcessHostClient {
                     return;
                 }
                 if (message.type === "ready") {
+                    if (message.protocolVersion !== undefined && message.protocolVersion !== HOST_PROTOCOL_VERSION) {
+                        clearTimeout(timer);
+                        socket.destroy();
+                        finish(new Error(`Unsupported host protocol: ${message.protocolVersion}`));
+                        return;
+                    }
                     clearTimeout(timer);
                     finish();
                 }
@@ -432,7 +457,7 @@ export class ProcessHostClient {
             socket.once("connect", () => {
                 this.socket = socket;
                 socket.unref();
-                socket.write(`${JSON.stringify({ type: "hello", ownerPid: this.ownerPid, ownerSessionId: this.ownerSessionId } satisfies ClientMessage)}\n`);
+                socket.write(`${JSON.stringify({ type: "hello", ownerPid: this.ownerPid, ownerSessionId: this.ownerSessionId, protocolVersion: HOST_PROTOCOL_VERSION } satisfies ClientMessage)}\n`);
             });
             socket.once("error", (error) => {
                 clearTimeout(timer);
@@ -444,6 +469,7 @@ export class ProcessHostClient {
                 if (wasActive) {
                     this.socket = undefined;
                     this.rejectPending(new Error("Process host disconnected"));
+                    this.rejectWaiters(new Error("Process host disconnected"));
                 }
                 finish(new Error("Process host disconnected before ready"));
             });
@@ -484,6 +510,13 @@ export class ProcessHostClient {
         this.pending.clear();
     }
 
+    private rejectWaiters(error: Error): void {
+        for (const waiters of this.waiters.values()) {
+            for (const waiter of waiters) waiter.reject(error);
+        }
+        this.waiters.clear();
+    }
+
     private async spawnHost(): Promise<void> {
         const paths = hostPaths(this.hostKey);
         await ensurePrivateDir(paths.root);
@@ -493,15 +526,19 @@ export class ProcessHostClient {
                 detached: true,
                 stdio: ["ignore", fd, fd],
             });
-            child.on("error", (error) => console.error("[bg-tasks-host] failed to start:", error));
-            child.unref();
+            await new Promise<void>((resolve, reject) => {
+                child.once("error", reject);
+                child.once("spawn", () => {
+                    child.unref();
+                    resolve();
+                });
+            });
         } finally {
             closeSync(fd);
         }
     }
 
     private async replayUpdates(taskId: string): Promise<void> {
-        const lastSeq = this.lastUpdateSeq.get(taskId) ?? 0;
         let text: string;
         try {
             text = await readFile(taskPaths(this.hostKey, taskId).updatesPath, "utf8");
@@ -512,6 +549,7 @@ export class ProcessHostClient {
             if (!line) continue;
             try {
                 const update = JSON.parse(line) as HostUpdate;
+                const lastSeq = this.lastUpdateSeq.get(taskId) ?? 0;
                 if (update.seq <= lastSeq) continue;
                 this.lastUpdateSeq.set(taskId, update.seq);
                 this.emitUpdate(taskId, update.result);

@@ -82,10 +82,12 @@ export function atConcurrencyLimit(reg: BgRegistry): boolean {
 }
 
 /** Evict to the recent-terminal ring and update lifetime counters. */
-export function forget(reg: BgRegistry, job: BgJob): void {
+export function forget(reg: BgRegistry, job: BgJob, countOutcome = !job.restored): void {
     if (!reg.jobs.delete(job.id)) return;
-    if (job.status === "completed") reg.completedCount++;
-    else reg.failedCount++;
+    if (countOutcome) {
+        if (job.status === "completed") reg.completedCount++;
+        else reg.failedCount++;
+    }
     reg.recentTerminal.push(job);
     if (reg.recentTerminal.length > RECENT_TERMINAL_KEEP) {
         reg.recentTerminal.shift();

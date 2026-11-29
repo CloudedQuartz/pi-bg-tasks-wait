@@ -18,6 +18,7 @@ Private per-user POSIX state lives under:
 ```text
 /tmp/pi-bg-tasks-<uid>/hosts/<root-session-key>/
   host.sock
+  host.lock
   host.json
   host.log
   tasks/<taskId>/
@@ -28,13 +29,13 @@ Private per-user POSIX state lives under:
     output.log
 ```
 
-Session headers are followed through `parentSession` links, so `/fork` and `/clone` resolve the same root host. Promoted tasks survive Pi process exit and reconnect when that root session is reopened. Unpromoted foreground tasks are aborted when their client goes away.
+Session headers are followed through `parentSession` links, so `/fork` and `/clone` resolve the same root host. Promoted tasks survive Pi process exit and reconnect when that root session is reopened. Unpromoted foreground tasks are aborted when their client goes away. Shutdown is scoped to the requesting session, so a parent reload does not stop live child or clone work.
 
-Subagents share the root host but own private task sets. A child detach aborts that child's unpromoted tasks and transfers its promoted tasks to the immediate parent before disconnecting. The parent refreshes its registry on `subagents:child:disposed`, so completion notification ownership moves without duplicates.
+Subagents share the root host but own private task sets. A child detach aborts that child's unpromoted tasks and transfers its promoted tasks to the immediate parent before disconnecting. If the child socket disappears without a detach, the host performs the same adoption. The parent refreshes its registry on `subagents:child:disposed` and before task-tool calls, so completion notification ownership moves without duplicates.
 
 The host remains resident while Pi is open. Session shutdown disconnects the client; the host then exits after any preserved promoted tasks finish.
 
-The notification latch is written synchronously before delivery. A host that exits after completing a task leaves enough metadata for disk-first reconnection.
+The notification latch is written synchronously before delivery. A host that exits after completing a task leaves enough metadata for disk-first reconnection. Only the latest cumulative native update is persisted, keeping reconnect memory and `/tmp` usage bounded.
 
 ## Protocol
 

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { registerUi, renderStatusPill } from "../ui.ts";
+import { registerUi, renderStatusPill, formatJobList } from "../ui.ts";
 import { add, BgRegistry, createRunningJob, forget } from "../registry.ts";
 import { markTerminal } from "../lifecycle.ts";
 import type { BgJob, UiContext } from "../types.ts";
@@ -32,7 +32,7 @@ function mkRunningJob(reg: BgRegistry, over: Partial<BgJob> = {}): BgJob {
         abortController: new AbortController(),
         ...over,
     });
-    return add(reg, job);
+    return add(reg, Object.assign(job, over));
 }
 
 void describe("task notification renderer", () => {
@@ -108,6 +108,20 @@ void describe("renderStatusPill", () => {
         forget(reg, job);
         renderStatusPill(reg, ctx);
         assert.equal(last(), "✗ 1");
+    });
+
+    void it("lists restored outcomes separately without inflating counters", () => {
+        const reg = new BgRegistry();
+        const job = mkRunningJob(reg, { id: "bash-restored", restored: true });
+        markTerminal(job, "completed", 0);
+        forget(reg, job);
+        renderStatusPill(reg, statusHarness().ctx);
+        assert.equal(reg.completedCount, 0);
+        assert.equal(reg.failedCount, 0);
+        const list = formatJobList(reg);
+        assert.ok(list.includes("Restored:"));
+        assert.ok(list.includes("bash-restored"));
+        assert.ok(!list.includes("Recent:"));
     });
 
     void it("clears the pill when there is nothing to report", () => {

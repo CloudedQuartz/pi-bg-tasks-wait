@@ -2,6 +2,8 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 
 export type HostTaskStatus = "running" | "completed" | "failed" | "killed";
 
+export const HOST_PROTOCOL_VERSION = 1;
+
 export interface NativeSessionContext {
     sessionId: string;
     sessionFile?: string;
@@ -20,6 +22,8 @@ export interface StartTaskRequest {
     promoted: boolean;
     /** Registry owner; defaults to the native session id for older clients. */
     ownerSessionId?: string;
+    /** Immediate parent for subagent crash adoption. */
+    parentSessionId?: string;
     session: NativeSessionContext;
 }
 
@@ -43,6 +47,8 @@ export interface HostTaskSnapshot {
     error?: string;
     /** Full-log tee failure; command status remains independent. */
     logError?: string;
+    /** Why the task was deliberately stopped. */
+    stopReason?: string;
     lastUpdateSeq: number;
 }
 
@@ -52,17 +58,17 @@ export interface HostUpdate {
 }
 
 export type ClientMessage =
-    | { type: "hello"; ownerPid: number; ownerSessionId?: string }
+    | { type: "hello"; ownerPid: number; ownerSessionId?: string; protocolVersion?: number }
     | { type: "start"; requestId: string; task: StartTaskRequest }
     | { type: "attach"; requestId: string; taskId: string }
     | { type: "promote"; requestId: string; taskId: string }
     | { type: "stop"; requestId: string; taskId: string; reason?: string }
     | { type: "announce"; requestId: string; taskId: string }
     | { type: "detach"; requestId: string; ownerSessionId?: string; adoptToSessionId?: string }
-    | { type: "shutdown"; requestId: string; keepPromoted: boolean; adoptToSessionId?: string };
+    | { type: "shutdown"; requestId: string; keepPromoted: boolean; adoptToSessionId?: string; ownerSessionId?: string };
 
 export type HostMessage =
-    | { type: "ready"; hostId: string; pid: number }
+    | { type: "ready"; hostId: string; pid: number; protocolVersion?: number }
     | { type: "started"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "attached"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "update"; taskId: string; update: HostUpdate }
@@ -81,4 +87,6 @@ export interface HostCompletion {
     error?: string;
     /** Full-log tee failure; command status remains independent. */
     logError?: string;
+    /** Why the task was deliberately stopped. */
+    stopReason?: string;
 }

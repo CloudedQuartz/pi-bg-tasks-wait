@@ -191,6 +191,15 @@ void describe("sendTaskNotification — exactly-once", () => {
         assert.equal(reg.jobs.has(job.id), true, "lingers for the bg_list lazy sweep");
     });
 
+    void it("does not send when another process already claimed the latch", () => {
+        const { reg, pi, messages } = harness();
+        const job = mkJob({ logPath: "/nope.log", persistNotified: () => false });
+        add(reg, job);
+        assert.equal(sendTaskNotification({ reg, pi: pi as never, job }), false);
+        assert.equal(messages.length, 0);
+        assert.equal(job.notified, true);
+    });
+
     void it("a failed send does not retry and does not evict (exactly-once)", () => {
         const { reg, pi, messages } = harness({ deliverThrows: true });
         const job = mkJob({ logPath: "/nope.log" });

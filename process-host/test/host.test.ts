@@ -2,7 +2,7 @@ import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,13 +13,16 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { ProcessHostClient } from "../src/client.ts";
-import { hostPaths, readJson, registerSessionRoot, registerSubagentSession, resolveHostKey, resolveSessionIdentity } from "../src/paths.ts";
+import { hostPaths, readJson, registerSessionRoot, registerSubagentSession, resolveHostKey, resolveSessionIdentity, taskPaths } from "../src/paths.ts";
 import { runSingleCommandPrototype } from "../src/prototype.ts";
 import { runNativeTask } from "../src/native-runner.ts";
+import { markAnnouncedSync } from "../src/durability.ts";
 import type { StartTaskRequest } from "../src/protocol.ts";
 
 const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 const fixture = fileURLToPath(new URL("./fixtures/start-task.ts", import.meta.url));
+const hostEntry = fileURLToPath(new URL("../src/host.ts", import.meta.url));
+const runId = `${process.pid}-${Date.now()}`;
 const clients: ProcessHostClient[] = [];
 const hostKeys = new Set<string>();
 let taskCounter = 0;
@@ -33,6 +36,10 @@ function makeClient(hostKey: string, ownerSessionId?: string): ProcessHostClient
     const client = new ProcessHostClient(hostKey, process.pid, ownerSessionId);
     clients.push(client);
     return client;
+}
+
+function testKey(label: string): Promise<string> {
+    return resolveHostKey(undefined, `${label}-${runId}-${taskCounter}`);
 }
 
 function request(command: string, overrides: Partial<StartTaskRequest> = {}): StartTaskRequest {
@@ -145,7 +152,7 @@ void describe("native process host", () => {
     });
 
     void it("streams native updates and preserves PI_* session metadata", async () => {
-        const key = await resolveHostKey(undefined, `session-${taskCounter}`);
+        const key = await testKey("session");
         const client = makeClient(key);
         const task = request("printf '%s' \"$PI_SESSION_ID\"; sleep 0.05; printf tail", {
             session: { sessionId: "pi-env-session" },
@@ -160,11 +167,14 @@ void describe("native process host", () => {
         assert.equal(completion.status, "completed");
         assert.match(resultText(completion.result), /pi-env-sessiontail/);
         assert.ok(updates.length >= 2, `native updates were forwarded: ${updates.length}`);
+        const persistedUpdate = readFileSync(taskPaths(key, task.id).updatesPath, "utf8").trim();
+        assert.equal(persistedUpdate.split("\n").length, 1, "only the latest cumulative update is persisted");
+        assert.ok(JSON.parse(persistedUpdate).seq > 0);
         await client.shutdown(false);
     });
 
     void it("runs concurrent commands through one reusable host", async () => {
-        const key = await resolveHostKey(undefined, `concurrent-${taskCounter}`);
+        const key = await testKey("concurrent");
         const client = makeClient(key);
         const first = await client.start(request("sleep 0.15; echo first"));
         const second = await client.start(request("sleep 0.25; echo second"));
@@ -177,7 +187,7 @@ void describe("native process host", () => {
         const dir = mkdtempSync(join(tmpdir(), "bg-host-promote-"));
         const beforeFile = join(dir, "before");
         const afterFile = join(dir, "after");
-        const key = await resolveHostKey(undefined, `promote-${taskCounter}`);
+        const key = await testKey("promote");
         const first = makeClient(key);
         try {
             const task = request(
@@ -200,7 +210,7 @@ void describe("native process host", () => {
     });
 
     void it("aborts an unpromoted foreground task when its client exits", async () => {
-        const key = await resolveHostKey(undefined, `foreground-${taskCounter}`);
+        const key = await testKey("foreground");
         const client = makeClient(key);
         const handle = await client.start(request("sleep 30", { promoted: false }));
         const done = handle.done;
@@ -209,10 +219,39 @@ void describe("native process host", () => {
         assert.equal(completion.status, "killed");
     });
 
+    void it("scopes shutdown to the requesting session", async () => {
+        const key = await testKey("scoped-shutdown");
+        const parent = makeClient(key, "scope-parent");
+        const child = makeClient(key, "scope-child");
+        const parentTask = request("sleep 30", {
+            promoted: false,
+            ownerSessionId: "scope-parent",
+            session: { sessionId: "scope-parent" },
+        });
+        const childTask = request("sleep 30", {
+            promoted: false,
+            ownerSessionId: "scope-child",
+            session: { sessionId: "scope-child" },
+        });
+        const parentHandle = await parent.start(parentTask);
+        const childHandle = await child.start(childTask);
+        const parentDone = parentHandle.done;
+        try {
+            await parent.shutdown(true, "scope-root");
+            assert.equal((await parentDone).status, "killed", "parent foreground work is stopped");
+            assert.equal((await child.readSnapshot(childTask.id))?.status, "running", "child foreground work survives");
+            assert.equal((await childHandle.stop()).status, "killed");
+            const alive = await child.start(request("echo child-host-alive"));
+            assert.equal((await alive.done).status, "completed", "shared host remains usable");
+        } finally {
+            await child.shutdown(false).catch(() => {});
+        }
+    });
+
     void it("stops the native process tree, not only the shell", async () => {
         const dir = mkdtempSync(join(tmpdir(), "bg-host-tree-"));
         const pidFile = join(dir, "pids");
-        const key = await resolveHostKey(undefined, `stop-${taskCounter}`);
+        const key = await testKey("stop");
         const client = makeClient(key);
         try {
             const handle = await client.start(request(
@@ -223,8 +262,10 @@ void describe("native process host", () => {
             const pids = readFileSync(pidFile, "utf8").trim().split(/\s+/).map(Number);
             assert.equal(pids.length, 2);
             assert.ok(pids.every(pidAlive), "shell and child are alive before stop");
-            const completion = await handle.stop();
+            const completion = await handle.stop("audit-stop");
             assert.equal(completion.status, "killed");
+            assert.equal(completion.stopReason, "audit-stop");
+            assert.equal((await client.readSnapshot(handle.id))?.stopReason, "audit-stop");
             assert.ok(pids.every((pid) => !pidAlive(pid)), "native stop killed the complete process tree");
         } finally {
             rmSync(dir, { recursive: true, force: true });
@@ -232,17 +273,81 @@ void describe("native process host", () => {
     });
 
     void it("persists the announcement latch for reconnect", async () => {
-        const key = await resolveHostKey(undefined, `announce-${taskCounter}`);
+        const key = await testKey("announce");
         const client = makeClient(key);
         const handle = await client.start(request("echo announced"));
         await handle.done;
+        assert.equal(markAnnouncedSync(key, handle.id), true, "first process claims the latch");
+        assert.equal(markAnnouncedSync(key, handle.id), false, "later processes cannot claim it again");
         await client.markAnnounced(handle.id);
         const snapshot = await client.readSnapshot(handle.id);
         assert.equal(snapshot?.announced, true);
     });
 
+    void it("rejects waiters when the host process is lost", { timeout: 10_000 }, async () => {
+        const key = await testKey("host-loss");
+        const client = makeClient(key);
+        const handle = await client.start(request("sleep 30"));
+        const rejected = assert.rejects(handle.done, /Process host disconnected/);
+        await sleep(20);
+        const meta = await readJson<{ pid: number }>(hostPaths(key).metaPath);
+        assert.ok(meta?.pid);
+        process.kill(meta.pid, "SIGKILL");
+        await rejected;
+    });
+
+    void it("keeps one live host owner for a shared key", { timeout: 10_000 }, async () => {
+        const key = await testKey("single-host");
+        const client = makeClient(key);
+        const first = await client.start(request("echo first-owner"));
+        assert.equal((await first.done).status, "completed");
+        const before = await readJson<{ hostId: string; pid: number }>(hostPaths(key).metaPath);
+        assert.ok(before?.hostId);
+        const second = spawn(process.execPath, ["--experimental-strip-types", hostEntry, key], { stdio: "ignore" });
+        const [code] = await once(second, "exit");
+        assert.equal(code, 0);
+        const after = await readJson<{ hostId: string; pid: number }>(hostPaths(key).metaPath);
+        assert.equal(after?.hostId, before.hostId, "second host did not replace the live owner");
+        assert.equal(after?.pid, before.pid);
+        assert.equal(pidAlive(before.pid), true);
+        const usable = await client.start(request("echo still-usable"));
+        assert.equal((await usable.done).status, "completed");
+    });
+
+    void it("rejects malformed starts without killing the host", async () => {
+        const key = await testKey("malformed");
+        const client = makeClient(key);
+        const malformed = { ...request("echo malformed"), id: "not-a-task-id" };
+        await assert.rejects(client.start(malformed), /Invalid task id/);
+        await waitForFile(hostPaths(key).metaPath);
+        const meta = await readJson<{ pid: number }>(hostPaths(key).metaPath);
+        assert.ok(meta?.pid && pidAlive(meta.pid), "host survives malformed input");
+        const valid = await client.start(request("echo valid"));
+        assert.equal((await valid.done).status, "completed");
+    });
+
+    void it("settles completion when metadata writes fail", { timeout: 10_000 }, async () => {
+        const key = await testKey("metadata-failure");
+        const client = makeClient(key);
+        const task = request("sleep 30", { promoted: false });
+        const handle = await client.start(task);
+        const done = handle.done;
+        await sleep(20);
+        const files = taskPaths(key, task.id);
+        rmSync(files.metaPath);
+        mkdirSync(files.metaPath);
+        await assert.rejects(handle.promote(), /Missing task metadata/);
+        await assert.rejects(handle.stop(), /Missing task metadata/);
+        assert.equal((await done).status, "killed", "completion settles despite persistence failure");
+        await assert.rejects(client.markAnnounced(task.id), /Missing task metadata/);
+        const meta = await readJson<{ pid: number }>(hostPaths(key).metaPath);
+        assert.ok(meta?.pid && pidAlive(meta.pid), "host survives persistence failures");
+        const valid = await client.start(request("echo after-metadata-failure"));
+        assert.equal((await valid.done).status, "completed");
+    });
+
     void it("survives a real client process exit and reconnects", { timeout: 15_000 }, async () => {
-        const key = await resolveHostKey(undefined, `child-client-${taskCounter}`);
+        const key = await testKey("child-client");
         const id = taskId();
         const child = spawn(process.execPath, ["--experimental-strip-types", fixture, key, id], {
             stdio: ["ignore", "pipe", "pipe"],
@@ -266,7 +371,7 @@ void describe("native process host", () => {
         const dir = mkdtempSync(join(tmpdir(), "bg-host-tmux-"));
         const name = `bg-host-${process.pid}-${taskCounter}`;
         const marker = join(dir, "marker");
-        const key = await resolveHostKey(undefined, `tmux-${taskCounter}`);
+        const key = await testKey("tmux");
         const client = makeClient(key);
         try {
             const handle = await client.start(request(`tmux new-session -d -s ${name} 'sh'`));
@@ -308,7 +413,7 @@ void describe("native process host", () => {
     });
 
     void it("scopes child detach and adopts promoted tasks to the parent", async () => {
-        const key = await resolveHostKey(undefined, `detach-${taskCounter}`);
+        const key = await testKey("detach");
         const parent = makeClient(key, "parent-session");
         const child = makeClient(key, "child-session");
         const parentTask = request("sleep 30", {
@@ -342,6 +447,32 @@ void describe("native process host", () => {
         } finally {
             await parentHandle.stop().catch(() => {});
         }
+    });
+
+    void it("adopts promoted child tasks when the child socket disappears", async () => {
+        const key = await testKey("child-crash");
+        const parent = makeClient(key, "crash-parent");
+        const child = makeClient(key, "crash-child");
+        const task = request("sleep 0.2; echo crash-adopted", {
+            promoted: true,
+            ownerSessionId: "crash-child",
+            parentSessionId: "crash-parent",
+            session: { sessionId: "crash-child" },
+        });
+        await child.start(task);
+        child.disconnect();
+        const deadline = Date.now() + 3_000;
+        let adopted: Awaited<ReturnType<ProcessHostClient["readSnapshot"]>>;
+        do {
+            adopted = await parent.readSnapshot(task.id);
+            if (adopted?.ownerSessionId === "crash-parent") break;
+            await sleep(20);
+        } while (Date.now() < deadline);
+        assert.equal(adopted?.ownerSessionId, "crash-parent", "host adopts promoted work after child disconnect");
+        const resumed = await parent.resume(task.id);
+        const completion = await resumed.done;
+        assert.equal(completion.status, "completed");
+        assert.match(resultText(completion.result), /crash-adopted/);
     });
 
     void it("maps clone sessions to the root host key", async () => {

@@ -97,6 +97,35 @@ void describe("completeJob", () => {
 });
 
 void describe("terminateJobSilently — native cancellation suppresses notification", () => {
+    void it("handles a rejected stop without an unhandled rejection", async () => {
+        const { reg, pi, messages } = harness();
+        let rejectExit!: (error: Error) => void;
+        const exit = new Promise<SpawnExit>((_resolve, reject) => { rejectExit = reject; });
+        const job = createRunningJob({
+            id: newJobId(reg),
+            command: "sleep 30",
+            logPath: "/tmp/pi-bg-tasks/stop-reject.log",
+            toolCallId: "tc-stop-reject",
+            exit,
+            abortController: new AbortController(),
+        });
+        add(reg, job);
+        startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job });
+        const origError = console.error;
+        console.error = () => {};
+        try {
+            const killed = terminateJobSilently(reg, job, "host lost");
+            rejectExit(new Error("process host disconnected"));
+            await assert.rejects(killed, /process host disconnected/);
+            await Promise.resolve();
+            assert.equal(job.status, "failed");
+            assert.equal(reg.jobs.has(job.id), false);
+            assert.equal(messages.length, 0, "deliberate stop remains silent");
+        } finally {
+            console.error = origError;
+        }
+    });
+
     void it("aborts execution, waits for exit, and sends nothing", async () => {
         const { reg, pi, messages } = harness();
         let resolveExit!: (result: SpawnExit) => void;
@@ -110,6 +139,8 @@ void describe("terminateJobSilently — native cancellation suppresses notificat
             exit,
             abortController,
         });
+        let latchAttempts = 0;
+        job.persistNotified = () => { latchAttempts++; return true; };
         add(reg, job);
         startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job });
 
@@ -120,6 +151,7 @@ void describe("terminateJobSilently — native cancellation suppresses notificat
         resolveExit({ code: null, signal: "SIGKILL" });
         await killed;
         assert.equal(job.status, "killed");
+        assert.equal(latchAttempts, 2, "stop latches before abort and again after terminal exit");
         assert.equal(messages.length, 0);
         assert.equal(reg.jobs.has(job.id), false);
     });

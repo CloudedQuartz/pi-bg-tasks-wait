@@ -23,7 +23,7 @@ pi install git:github.com:CloudedQuartz/pi-bg-tasks-wait
 ## Tools
 
 - `bash` (override) — adds `run_in_background: true`; foreground results use Pi's native output handling, and long-running commands auto-background after the timeout
-- `bg_list` — list running tasks and recently finished ones
+- `bg_list` — list running tasks, recently finished ones, and restored outcomes
 - `bg_output` (task_id) — task meta info + last 32 KiB of output + log path (use Read to page the full log)
 - `bg_wait` (task_id, timeout_ms?) — block until the task finishes; omitted timeout waits indefinitely, timeout/abort leaves the task running and re-arms its normal notification; steering messages and `Ctrl+Shift+B` cancel the wait without stopping the task
 - `bg_stop` (task_id, reason?) — cancels through Pi's native process backend and returns the final status
@@ -41,7 +41,7 @@ pi install git:github.com:CloudedQuartz/pi-bg-tasks-wait
 - Foreground promotion flips the existing host task without restarting or transferring the process
 - Full output and task state live under private `/tmp/pi-bg-tasks-<uid>/hosts/`; log failures are surfaced rather than killing the command
 - Promoted tasks survive Pi exit and reconnect to the same root session; unpromoted tasks are aborted
-- Subagents share the root host with private registries; child shutdown adopts promoted tasks to the parent
+- Subagents share the root host with private registries; child shutdown or a lost child socket adopts promoted tasks to the parent
 - The host stays resident while Pi is open and exits after preserved tasks finish
 - The registry caps concurrency at 16 and retains 20 finished tasks; stale host directories are swept after 24h
 - A synchronously persisted latch prevents duplicate notifications across reconnects

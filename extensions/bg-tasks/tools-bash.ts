@@ -145,6 +145,7 @@ async function startExecution(args: LaunchArgs & {
         commandPrefix: settings.shellCommandPrefix,
         promoted: isBackgrounded,
         ownerSessionId: host.ownerSessionId,
+        parentSessionId: host.parentSessionId,
         session: {
             sessionId: ctx.sessionManager.getSessionId(),
             sessionFile: ctx.sessionManager.getSessionFile(),
@@ -227,6 +228,7 @@ async function runForeground(args: LaunchArgs & {
             job.abortController.abort();
             throw error;
         }
+        if (job.status !== "running") return execution;
         job.isBackgrounded = true;
         renderStatusPill(reg, ctx);
         void execution.catch(() => {});

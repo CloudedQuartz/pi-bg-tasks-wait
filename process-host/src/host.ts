@@ -1,19 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import {
     atomicWriteJson,
+    atomicWriteJsonSync,
+    acquireHostLock,
     ensurePrivateDir,
     hostPaths,
     isProcessAlive,
+    ownsHostLock,
     removeFile,
     taskPaths,
 } from "./paths.ts";
 import { runNativeTask } from "./native-runner.ts";
-import { writeTaskMetadata } from "./durability.ts";
+import { updateTaskMetadata, writeTaskMetadata } from "./durability.ts";
+import { HOST_PROTOCOL_VERSION } from "./protocol.ts";
 import type {
     ClientMessage,
     HostMessage,
@@ -27,6 +30,7 @@ interface TaskRecord {
     id: string;
     originSessionId: string;
     ownerSessionId?: string;
+    parentSessionId?: string;
     command: string;
     cwd: string;
     status: HostTaskStatus;
@@ -38,6 +42,7 @@ interface TaskRecord {
     result?: HostTaskSnapshot["result"];
     error?: string;
     logError?: string;
+    stopReason?: string;
     updateSeq: number;
     controller: AbortController;
     done: Promise<void>;
@@ -62,16 +67,21 @@ async function main(): Promise<void> {
     const hostKey = process.argv[2];
     if (!hostKey) throw new Error("Usage: host.ts <host-key>");
     const paths = hostPaths(hostKey);
+    const hostId = randomUUID();
     await ensurePrivateDir(paths.root);
     await ensurePrivateDir(paths.tasksDir);
+    if (!await acquireHostLock(paths.lockPath, hostId)) {
+        console.error(`[bg-tasks-host] another host already owns key=${hostKey}`);
+        return;
+    }
     await removeFile(paths.socketPath);
 
-    const hostId = randomUUID();
     const tasks = new Map<string, TaskRecord>();
     const terminalOrder: string[] = [];
     const clients = new Map<Socket, { ownerPid?: number; ownerSessionId?: string }>();
     let idleTimer: NodeJS.Timeout | undefined;
     let closing = false;
+    let pendingAdoptions = 0;
 
     const snapshot = (task: TaskRecord): HostTaskSnapshot => {
         const taskFiles = taskPaths(hostKey, task.id);
@@ -93,11 +103,16 @@ async function main(): Promise<void> {
             ...(task.result === undefined ? {} : { result: task.result }),
             ...(task.error === undefined ? {} : { error: task.error }),
             ...(task.logError === undefined ? {} : { logError: task.logError }),
+            ...(task.stopReason === undefined ? {} : { stopReason: task.stopReason }),
             lastUpdateSeq: task.updateSeq,
         };
     };
 
-    const persist = (task: TaskRecord): Promise<void> => writeTaskMetadata(hostKey, task.id, snapshot(task));
+    const persist = async (task: TaskRecord, preserveOwner = true): Promise<void> => updateTaskMetadata(hostKey, task.id, (current) => {
+        task.announced ||= current.announced;
+        if (preserveOwner && current.ownerSessionId !== undefined) task.ownerSessionId = current.ownerSessionId;
+        return snapshot(task);
+    });
 
     const broadcast = (task: TaskRecord, message: HostMessage): void => {
         for (const socket of task.subscribers) send(socket, message);
@@ -107,7 +122,7 @@ async function main(): Promise<void> {
         (client) => client.ownerPid !== undefined && isProcessAlive(client.ownerPid),
     );
 
-    const hasActiveTasks = (): boolean => [...tasks.values()].some((task) => isActive(task.status));
+    const hasActiveTasks = (): boolean => pendingAdoptions > 0 || [...tasks.values()].some((task) => isActive(task.status));
 
     const requireTask = (socket: Socket, requestId: string, taskId: string): TaskRecord | undefined => {
         const task = tasks.get(taskId);
@@ -121,10 +136,16 @@ async function main(): Promise<void> {
     };
 
     const adoptPromoted = async (tasksToAdopt: TaskRecord[], sessionId: string): Promise<void> => {
-        await Promise.all(tasksToAdopt.filter((task) => task.promoted).map((task) => {
-            task.ownerSessionId = sessionId;
-            return persist(task);
-        }));
+        pendingAdoptions++;
+        try {
+            await Promise.all(tasksToAdopt.filter((task) => task.promoted).map((task) => {
+                task.ownerSessionId = sessionId;
+                return persist(task, false);
+            }));
+        } finally {
+            pendingAdoptions--;
+            maybeExit();
+        }
     };
 
     const stopUnpromoted = (sessionId?: string): void => {
@@ -157,9 +178,19 @@ async function main(): Promise<void> {
     }): Promise<void> => {
         Object.assign(task, outcome, { completedAt: Date.now() });
         if (outcome.result !== undefined) {
-            await atomicWriteJson(taskPaths(hostKey, task.id).resultPath, outcome.result);
+            try {
+                await atomicWriteJson(taskPaths(hostKey, task.id).resultPath, outcome.result);
+            } catch (error) {
+                task.logError ??= `Result persistence failed: ${error instanceof Error ? error.message : String(error)}`;
+                console.error("[bg-tasks-host] result write failed:", error);
+            }
         }
-        await persist(task);
+        try {
+            await persist(task);
+        } catch (error) {
+            task.logError ??= `Metadata persistence failed: ${error instanceof Error ? error.message : String(error)}`;
+            console.error("[bg-tasks-host] metadata write failed:", error);
+        }
         broadcast(task, { type: "completed", taskId: task.id, snapshot: snapshot(task) });
         task.resolveDone();
         terminalOrder.push(task.id);
@@ -182,7 +213,7 @@ async function main(): Promise<void> {
             onUpdate(result) {
                 const update: HostUpdate = { seq: ++task.updateSeq, result };
                 try {
-                    appendFileSync(files.updatesPath, `${JSON.stringify(update)}\n`, { mode: 0o600 });
+                    atomicWriteJsonSync(files.updatesPath, update);
                 } catch (error) {
                     console.error("[bg-tasks-host] update write failed:", error);
                 }
@@ -193,6 +224,11 @@ async function main(): Promise<void> {
     };
 
     const startTask = (socket: Socket, requestId: string, request: StartTaskRequest): void => {
+        if (!request || typeof request.id !== "string" || typeof request.command !== "string"
+            || typeof request.cwd !== "string" || typeof request.promoted !== "boolean"
+            || !request.session || typeof request.session.sessionId !== "string") {
+            throw new Error("Invalid start task request");
+        }
         if (tasks.has(request.id)) {
             send(socket, { type: "error", requestId, message: `Task already exists: ${request.id}` });
             return;
@@ -203,6 +239,7 @@ async function main(): Promise<void> {
             id: request.id,
             originSessionId: request.session.sessionId,
             ownerSessionId: request.ownerSessionId ?? request.session.sessionId,
+            parentSessionId: request.parentSessionId,
             command: request.displayCommand ?? request.command,
             cwd: request.cwd,
             status: "running",
@@ -220,14 +257,15 @@ async function main(): Promise<void> {
             await ensurePrivateDir(files.dir);
             await writeFile(files.logPath, "", { mode: 0o600 });
             await writeFile(files.updatesPath, "", { mode: 0o600 });
-            await persist(task);
+            await writeTaskMetadata(hostKey, request.id, snapshot(task));
             send(socket, { type: "started", requestId, snapshot: snapshot(task) });
             await executeTask(task, request);
         })().catch(async (error) => {
             await finishTask(task, {
                 status: "failed",
                 error: error instanceof Error ? error.message : String(error),
-            }).catch(() => {});
+            });
+            send(socket, { type: "error", requestId, message: error instanceof Error ? error.message : String(error) });
         });
     };
 
@@ -238,16 +276,18 @@ async function main(): Promise<void> {
         send(socket, { type: "attached", requestId, snapshot: snapshot(task) });
     };
 
-    const promoteTask = (socket: Socket, requestId: string, taskId: string): void => {
+    const promoteTask = async (socket: Socket, requestId: string, taskId: string): Promise<void> => {
         const task = requireTask(socket, requestId, taskId);
         if (!task) return;
         task.promoted = true;
-        void persist(task).then(() => send(socket, { type: "promoted", requestId, snapshot: snapshot(task) }));
+        await persist(task);
+        send(socket, { type: "promoted", requestId, snapshot: snapshot(task) });
     };
 
-    const stopTask = async (socket: Socket, requestId: string, taskId: string): Promise<void> => {
+    const stopTask = async (socket: Socket, requestId: string, taskId: string, reason?: string): Promise<void> => {
         const task = requireTask(socket, requestId, taskId);
         if (!task) return;
+        if (reason && !task.stopReason) task.stopReason = reason;
         if (isActive(task.status)) task.controller.abort();
         await task.done;
         await persist(task);
@@ -281,12 +321,16 @@ async function main(): Promise<void> {
         requestId: string | undefined,
         keepPromoted: boolean,
         adoptToSessionId?: string,
+        ownerSessionId?: string,
     ): Promise<void> => {
         if (closing) return;
+        const owned = ownerSessionId === undefined
+            ? [...tasks.values()]
+            : [...tasks.values()].filter((task) => task.originSessionId === ownerSessionId);
         if (keepPromoted && adoptToSessionId !== undefined) {
-            await adoptPromoted([...tasks.values()], adoptToSessionId);
+            await adoptPromoted(owned, adoptToSessionId);
         }
-        const stopping = [...tasks.values()].filter(
+        const stopping = owned.filter(
             (task) => isActive(task.status) && (!keepPromoted || !task.promoted),
         );
         await stopAndWait(stopping);
@@ -295,12 +339,19 @@ async function main(): Promise<void> {
                 socket.write(`${JSON.stringify({ type: "shutdown-complete", requestId } satisfies HostMessage)}\n`, () => resolve());
             });
         }
+        if (ownerSessionId !== undefined && clients.size > 1) {
+            socket?.end();
+            return;
+        }
         if (hasActiveTasks()) return;
         closing = true;
         if (idleTimer) clearTimeout(idleTimer);
         for (const client of clients.keys()) client.end();
         await new Promise<void>((resolve) => server.close(() => resolve()));
-        await Promise.all([removeFile(paths.socketPath), removeFile(paths.metaPath)]);
+        if (await ownsHostLock(paths.lockPath, hostId)) {
+            await Promise.all([removeFile(paths.socketPath), removeFile(paths.metaPath)]);
+            await removeFile(paths.lockPath);
+        }
         process.exit(0);
     };
 
@@ -310,7 +361,7 @@ async function main(): Promise<void> {
             clearTimeout(idleTimer);
             idleTimer = undefined;
         }
-        send(socket, { type: "ready", hostId, pid: process.pid });
+        send(socket, { type: "ready", hostId, pid: process.pid, protocolVersion: HOST_PROTOCOL_VERSION });
         const lines = createInterface({ input: socket });
         lines.on("error", () => socket.destroy());
         lines.on("line", (line) => {
@@ -321,41 +372,72 @@ async function main(): Promise<void> {
                 send(socket, { type: "error", message: "Invalid JSON message" });
                 return;
             }
-            switch (message.type) {
-                case "hello":
-                    clients.set(socket, { ownerPid: message.ownerPid, ownerSessionId: message.ownerSessionId });
-                    break;
-                case "start":
-                    startTask(socket, message.requestId, message.task);
-                    break;
-                case "attach":
-                    attachTask(socket, message.requestId, message.taskId);
-                    break;
-                case "promote":
-                    promoteTask(socket, message.requestId, message.taskId);
-                    break;
-                case "stop":
-                    void stopTask(socket, message.requestId, message.taskId);
-                    break;
-                case "announce":
-                    void announceTask(socket, message.requestId, message.taskId);
-                    break;
-                case "detach":
-                    void detach(socket, message.requestId, message.ownerSessionId, message.adoptToSessionId)
-                        .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
-                    break;
-                case "shutdown":
-                    void shutdown(socket, message.requestId, message.keepPromoted, message.adoptToSessionId)
-                        .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
-                    break;
+            try {
+                if (!message || typeof message !== "object" || typeof message.type !== "string") {
+                    throw new Error("Invalid host message");
+                }
+                switch (message.type) {
+                    case "hello":
+                        if (message.protocolVersion !== undefined && message.protocolVersion !== HOST_PROTOCOL_VERSION) {
+                            send(socket, { type: "error", message: `Unsupported host protocol: ${message.protocolVersion}` });
+                            socket.end();
+                            break;
+                        }
+                        clients.set(socket, { ownerPid: message.ownerPid, ownerSessionId: message.ownerSessionId });
+                        break;
+                    case "start":
+                        startTask(socket, message.requestId, message.task);
+                        break;
+                    case "attach":
+                        attachTask(socket, message.requestId, message.taskId);
+                        break;
+                    case "promote":
+                        void promoteTask(socket, message.requestId, message.taskId)
+                            .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
+                        break;
+                    case "stop":
+                        void stopTask(socket, message.requestId, message.taskId, message.reason)
+                            .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
+                        break;
+                    case "announce":
+                        void announceTask(socket, message.requestId, message.taskId)
+                            .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
+                        break;
+                    case "detach":
+                        void detach(socket, message.requestId, message.ownerSessionId, message.adoptToSessionId)
+                            .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
+                        break;
+                    case "shutdown":
+                        void shutdown(socket, message.requestId, message.keepPromoted, message.adoptToSessionId, message.ownerSessionId)
+                            .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
+                        break;
+                    default:
+                        send(socket, { type: "error", message: `Unknown message type: ${String((message as { type?: unknown }).type)}` });
+                }
+            } catch (error) {
+                const requestId = message && typeof message === "object" && "requestId" in message && typeof message.requestId === "string" ? message.requestId : undefined;
+                send(socket, { type: "error", ...(requestId === undefined ? {} : { requestId }), message: error instanceof Error ? error.message : String(error) });
             }
         });
         socket.on("close", () => {
             const owner = clients.get(socket);
             clients.delete(socket);
             for (const task of tasks.values()) task.subscribers.delete(socket);
-            if (owner?.ownerSessionId !== undefined) stopUnpromoted(owner.ownerSessionId);
-            else if (clients.size === 0) stopUnpromoted();
+            if (owner?.ownerSessionId !== undefined) {
+                stopUnpromoted(owner.ownerSessionId);
+                const byParent = new Map<string, TaskRecord[]>();
+                for (const task of tasks.values()) {
+                    if (task.originSessionId !== owner.ownerSessionId || task.parentSessionId === undefined || !task.promoted) continue;
+                    const siblings = byParent.get(task.parentSessionId) ?? [];
+                    siblings.push(task);
+                    byParent.set(task.parentSessionId, siblings);
+                }
+                for (const [parentSessionId, siblings] of byParent) {
+                    void adoptPromoted(siblings, parentSessionId).catch((error) =>
+                        console.error("[bg-tasks-host] child adoption failed:", error)
+                    );
+                }
+            } else if (clients.size === 0) stopUnpromoted();
             maybeExit();
         });
         socket.on("error", () => socket.destroy());
@@ -365,12 +447,15 @@ async function main(): Promise<void> {
         console.error("[bg-tasks-host] socket error:", error);
         process.exit(1);
     });
-    server.listen(paths.socketPath, async () => {
-        await atomicWriteJson(paths.metaPath, {
+    server.listen(paths.socketPath, () => {
+        void atomicWriteJson(paths.metaPath, {
             hostId,
             pid: process.pid,
             socketPath: paths.socketPath,
             startedAt: Date.now(),
+        }).catch((error) => {
+            console.error("[bg-tasks-host] metadata write failed:", error);
+            process.exit(1);
         });
         console.error(`[bg-tasks-host] ready host=${hostId} key=${hostKey}`);
     });

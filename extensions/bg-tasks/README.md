@@ -9,7 +9,7 @@ See the [root README](../../README.md#features) for the full feature list. This 
 ## Tools
 
 - `bash` — native Pi bash plus `run_in_background` and auto-backgrounding
-- `bg_list` — running and recently finished tasks
+- `bg_list` — running, recently finished, and restored tasks
 - `bg_output` — task metadata, a 32 KiB output tail, and the full log path
 - `bg_wait` — wait indefinitely or with a timeout; timeout/abort leaves the task running
 - `bg_stop` — cancel through Pi's native process backend
@@ -22,7 +22,7 @@ See the [root README](../../README.md#features) for the full feature list. This 
 
 ## How It Works
 
-Commands run in a reusable detached host for their root session. Promoted tasks survive session replacement and Pi exit. Subagents share the host with private task sets; child shutdown adopts promoted tasks to the parent. Notifications use a persisted exactly-once latch.
+Commands run in a reusable detached host for their root session. Promoted tasks survive session replacement and Pi exit. Subagents share the host with private task sets; child shutdown or a lost child socket adopts promoted tasks to the parent. Notifications use a persisted exactly-once latch.
 
 State is private per-user `/tmp` data: POSIX-only, not reboot/logout durable. See [`process-host/README.md`](../../process-host/README.md) for the host contract.
 

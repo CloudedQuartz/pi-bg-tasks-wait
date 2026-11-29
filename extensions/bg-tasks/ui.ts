@@ -88,10 +88,12 @@ export function formatJobLine(job: BgJob): string {
 export function formatJobList(reg: BgRegistry): string {
     const running = [...reg.jobs.values()].filter((j) => !isTerminalStatus(j.status));
     const terminalInMap = [...reg.jobs.values()].filter((j) => isTerminalStatus(j.status));
-    const recent = [...terminalInMap, ...reg.recentTerminal].slice(-10).toReversed();
+    const allTerminal = [...terminalInMap, ...reg.recentTerminal];
+    const recent = allTerminal.filter((job) => !job.restored).slice(-10).toReversed();
+    const restored = allTerminal.filter((job) => job.restored).slice(-10).toReversed();
 
     const lines: string[] = [];
-    if (running.length === 0 && recent.length === 0) return "No background jobs";
+    if (running.length === 0 && recent.length === 0 && restored.length === 0) return "No background jobs";
     if (running.length > 0) {
         lines.push(`Running (${running.length}):`);
         for (const job of running) lines.push(`  ${formatJobLine(job)}`);
@@ -99,6 +101,10 @@ export function formatJobList(reg: BgRegistry): string {
     if (recent.length > 0) {
         lines.push(`Recent:`);
         for (const job of recent) lines.push(`  ${formatJobLine(job)}`);
+    }
+    if (restored.length > 0) {
+        lines.push(`Restored:`);
+        for (const job of restored) lines.push(`  ${formatJobLine(job)}`);
     }
     return lines.join("\n");
 }

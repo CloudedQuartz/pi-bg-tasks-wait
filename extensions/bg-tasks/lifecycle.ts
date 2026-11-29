@@ -1,7 +1,7 @@
 /** Background-job lifecycle and host-handle wiring. */
 
 import type { ProcessHostClient, HostTaskHandle } from "../../process-host/src/client.ts";
-import { markAnnouncedSync } from "../../process-host/src/durability.ts";
+import { markAnnouncedSync, failTask } from "../../process-host/src/durability.ts";
 import { completionLogError } from "../../process-host/src/log-errors.ts";
 import type { HostCompletion } from "../../process-host/src/protocol.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -43,7 +43,7 @@ export function createHostJob(args: {
     const id = handle.id;
     const abortController = new AbortController();
     abortController.signal.addEventListener("abort", () => {
-        void handle.stop().catch((error) => console.error("[bg-tasks]", stopError ?? "task stop failed", error));
+        void handle.stop(job?.stopReason).catch((error) => console.error("[bg-tasks]", stopError ?? "task stop failed", error));
     }, { once: true });
     let job: BgJob | undefined;
     const offUpdate = onUpdate
@@ -60,13 +60,22 @@ export function createHostJob(args: {
         exit: handle.done.then((completion) => {
             const logError = completionLogError(completion);
             if (logError !== undefined && job) job.logError = logError;
+            if (completion.error !== undefined && job) job.error = completion.error;
+            if (completion.stopReason !== undefined && job) job.stopReason ??= completion.stopReason;
             return exitFromCompletion(completion);
+        }, async (error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            await failTask(client.hostKey, id, message).catch((persistError) =>
+                console.error("[bg-tasks] host-loss persistence failed:", persistError)
+            );
+            throw error;
         }),
     });
     job.promote = () => handle.promote().then(() => undefined);
     job.persistNotified = () => {
-        markAnnouncedSync(client.hostKey, id);
-        void client.markAnnounced(id).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
+        const claimed = markAnnouncedSync(client.hostKey, id);
+        if (claimed) void client.markAnnounced(id).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
+        return claimed;
     };
     const execution = handle.done.then((completion) => {
         if (completion.error) throw new Error(completion.error);
@@ -162,9 +171,15 @@ export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: strin
     if (reason && !job.stopReason) job.stopReason = reason;
     job.abortController.abort();
     const exit = job.exit.then(() => undefined);
-    void exit.then(() => {
-        if (!isTerminalStatus(job.status)) markTerminal(job, "killed");
+    const cleanup = () => {
+        if (!isTerminalStatus(job.status)) markTerminal(job, "failed", 1);
+        // Stops latch in memory before abort; persist once the host records terminal state.
+        markNotified(job);
         forget(reg, job);
+    };
+    void exit.then(cleanup, (error) => {
+        console.error("[bg-tasks] task stop failed:", error);
+        cleanup();
     });
     return exit;
 }

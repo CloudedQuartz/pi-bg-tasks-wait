@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -11,6 +12,7 @@ interface SessionHeader {
 export interface HostPaths {
     root: string;
     socketPath: string;
+    lockPath: string;
     metaPath: string;
     logPath: string;
     tasksDir: string;
@@ -44,6 +46,7 @@ export function hostPaths(hostKey: string): HostPaths {
     return {
         root,
         socketPath: join(root, "host.sock"),
+        lockPath: join(root, "host.lock"),
         metaPath: join(root, "host.json"),
         logPath: join(root, "host.log"),
         tasksDir: join(root, "tasks"),
@@ -79,6 +82,17 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
     await rename(temp, path);
 }
 
+export function atomicWriteJsonSync(path: string, value: unknown): void {
+    const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+        renameSync(temp, path);
+    } catch (error) {
+        try { unlinkSync(temp); } catch { /* already gone */ }
+        throw error;
+    }
+}
+
 export async function readJson<T>(path: string): Promise<T | undefined> {
     try {
         return JSON.parse(await readFile(path, "utf8")) as T;
@@ -88,7 +102,7 @@ export async function readJson<T>(path: string): Promise<T | undefined> {
 }
 
 export async function readSessionHeader(sessionFile: string): Promise<SessionHeader | undefined> {
-    let handle;
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
         handle = await open(sessionFile, "r");
         const buffer = Buffer.alloc(64 * 1024);
@@ -118,11 +132,12 @@ interface SessionLineage {
 
 /** Pi may load this module separately for child sessions in other workspaces. */
 const lineageGlobal = globalThis as typeof globalThis & { __piBgTasksWaitLineage?: SessionLineage };
-const lineage = lineageGlobal.__piBgTasksWaitLineage ??= {
+const lineage = lineageGlobal.__piBgTasksWaitLineage ?? {
     roots: new Map(),
     owners: new Map(),
     subagentParents: new Map(),
 };
+lineageGlobal.__piBgTasksWaitLineage = lineage;
 const sessionRoots = lineage.roots;
 const sessionOwners = lineage.owners;
 const subagentParents = lineage.subagentParents;
@@ -206,6 +221,55 @@ export async function removeFile(path: string): Promise<void> {
     } catch {
         // Already gone.
     }
+}
+
+/** Atomically claim the host directory. A live owner always wins. */
+/** Remove a stale host lock only if it is still the same owner record. */
+async function removeStaleHostLock(path: string, owner: { hostId?: string; pid?: number }): Promise<void> {
+    if (!owner.pid || !owner.hostId || isProcessAlive(owner.pid)) return;
+    const current = await readJson<{ hostId?: string; pid?: number }>(path);
+    if (current?.hostId === owner.hostId && current.pid === owner.pid) await removeFile(path);
+}
+
+export async function acquireHostLock(path: string, hostId: string): Promise<boolean> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const temp = `${path}.${process.pid}.${hostId}.tmp`;
+        try {
+            await writeFile(temp, `${JSON.stringify({ hostId, pid: process.pid })}\n`, { mode: 0o600 });
+            try {
+                await link(temp, path);
+                return true;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            }
+        } finally {
+            await removeFile(temp);
+        }
+        const owner = await readJson<{ hostId?: string; pid?: number }>(path);
+        if (owner?.pid) {
+            if (isProcessAlive(owner.pid)) return false;
+            await removeStaleHostLock(path, owner);
+            continue;
+        }
+        // Legacy or corrupt lock: give a previous owner time to finish writing.
+        if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            continue;
+        }
+        try {
+            if (Date.now() - (await stat(path)).mtimeMs > 30_000) await removeFile(path);
+            else return false;
+        } catch {
+            // The owner removed it between our read and stat.
+        }
+    }
+    return false;
+}
+
+/** Remove startup artifacts only while this host still owns the lock. */
+export async function ownsHostLock(path: string, hostId: string): Promise<boolean> {
+    const owner = await readJson<{ hostId?: string }>(path);
+    return owner?.hostId === hostId;
 }
 
 /** Remove old host directories left by completed or crashed sessions. */

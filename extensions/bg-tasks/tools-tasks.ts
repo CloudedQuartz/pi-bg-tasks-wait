@@ -4,6 +4,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { BgHostSession } from "./host-session.ts";
 import type { BgRegistry } from "./registry.ts";
 import { findJob, sweepNotifiedTerminal } from "./registry.ts";
 import {
@@ -83,12 +84,13 @@ async function waitForJob(job: BgJob, timeoutMs: number | undefined, signal: Abo
 function jobMetaLines(job: BgJob): string[] {
     const lines = [
         `Task: ${job.id}`,
-        `Status: ${job.status}${job.exitCode !== undefined ? ` (exit code ${job.exitCode})` : ""}`,
+        `Status: ${job.status}${job.exitCode === undefined ? "" : ` (exit code ${job.exitCode})`}`,
         `Command: ${job.command}`,
         `Log: ${job.logPath}`,
     ];
     if (job.stopReason) lines.push(`Stop reason: ${job.stopReason}`);
     if (job.logError) lines.push(`Log error: ${job.logError}`);
+    if (job.error) lines.push(`Error: ${job.error}`);
     return lines;
 }
 
@@ -97,7 +99,7 @@ function metaText(job: BgJob, message: string): string {
 }
 
 /** Register bg_list / bg_output / bg_wait / bg_stop. */
-export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
+export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry, host: Pick<BgHostSession, "refresh">): void {
     pi.registerTool({
         name: "bg_list",
         label: "Background Task List",
@@ -108,6 +110,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         parameters: Type.Object({}),
 
         async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+            await host.refresh(ctx);
             sweepNotifiedTerminal(reg);
             // The sweep may bump the lifetime counters — refresh the pill.
             if (ctx) renderStatusPill(reg, ctx);
@@ -128,6 +131,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         }),
 
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            await host.refresh(ctx, { notifyTerminal: false });
             const { task_id: taskId } = params as { task_id: string };
             const job = requireJob(reg, taskId);
             latchTerminalOutcome(reg, job, ctx);
@@ -154,6 +158,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         }),
 
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+            await host.refresh(ctx, { notifyTerminal: false });
             const { task_id: taskId, timeout_ms: timeoutMs } = params as { task_id: string; timeout_ms?: number };
             const job = requireJob(reg, taskId);
 
@@ -198,6 +203,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry): void {
         }),
 
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            await host.refresh(ctx, { notifyTerminal: false });
             const { task_id: taskId, reason } = params as { task_id: string; reason?: string };
             const job = requireJob(reg, taskId);
 

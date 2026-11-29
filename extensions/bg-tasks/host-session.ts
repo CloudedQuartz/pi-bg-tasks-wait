@@ -25,9 +25,10 @@ interface SessionContextLike {
     ui: UiContext["ui"];
 }
 
-function persistNotification(client: ProcessHostClient, taskId: string): void {
-    markAnnouncedSync(client.hostKey, taskId);
-    void client.markAnnounced(taskId).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
+function persistNotification(client: ProcessHostClient, taskId: string): boolean {
+    const claimed = markAnnouncedSync(client.hostKey, taskId);
+    if (claimed) void client.markAnnounced(taskId).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
+    return claimed;
 }
 
 /** Owns the detached native host for one extension/session lifetime. */
@@ -55,6 +56,10 @@ export class BgHostSession {
             : this.identity.sessionId;
     }
 
+    get parentSessionId(): string | undefined {
+        return this.identity?.subagentParentSessionId;
+    }
+
     async start(ctx: SessionContextLike): Promise<void> {
         const identity = await resolveSessionIdentity(
             ctx.sessionManager.getSessionFile(),
@@ -66,10 +71,10 @@ export class BgHostSession {
         await this.restore(ctx);
     }
 
-    async refresh(ctx: SessionContextLike): Promise<void> {
+    async refresh(ctx: SessionContextLike, options: { notifyTerminal?: boolean } = {}): Promise<void> {
         if (!this.client) return;
         if (this.refreshing) return this.refreshing;
-        this.refreshing = this.restore(ctx).finally(() => { this.refreshing = undefined; });
+        this.refreshing = this.restore(ctx, options.notifyTerminal ?? true).finally(() => { this.refreshing = undefined; });
         return this.refreshing;
     }
 
@@ -81,18 +86,18 @@ export class BgHostSession {
         this.identity = undefined;
         if (!client || !identity) return;
         try {
-            if (identity.subagentParentSessionId !== undefined) {
+            if (identity.subagentParentSessionId === undefined) {
+                await client.shutdown(true, identity.rootSessionId);
+            } else {
                 const parentOwner = sessionOwner(identity.subagentParentSessionId) ?? identity.rootSessionId;
                 await client.detach(parentOwner);
-            } else {
-                await client.shutdown(true, identity.rootSessionId);
             }
         } catch (error) {
             console.error("[bg-tasks] process host shutdown failed:", error);
         }
     }
 
-    private async restore(ctx: SessionContextLike): Promise<void> {
+    private async restore(ctx: SessionContextLike, notifyTerminal = true): Promise<void> {
         const client = this.host;
         const ownerSessionId = this.ownerSessionId;
         const isSubagent = this.identity?.subagentParentSessionId !== undefined;
@@ -110,9 +115,9 @@ export class BgHostSession {
         for (const snapshot of snapshots) {
             if (findJob(this.reg, snapshot.id)) continue;
             if (snapshot.status === "running") {
-                await this.restoreRunning(client, snapshot, ctx);
+                await this.restoreRunning(client, snapshot, ctx, notifyTerminal);
             } else {
-                this.restoreTerminal(client, snapshot);
+                this.restoreTerminal(client, snapshot, notifyTerminal);
             }
         }
     }
@@ -121,6 +126,7 @@ export class BgHostSession {
         client: ProcessHostClient,
         snapshot: HostTaskSnapshot,
         ctx: SessionContextLike,
+        notifyTerminal: boolean,
     ): Promise<void> {
         let handle: HostTaskHandle;
         try {
@@ -133,7 +139,7 @@ export class BgHostSession {
                 status: "failed",
                 completedAt: Date.now(),
                 error: `Process host unavailable: ${message}`,
-            });
+            }, notifyTerminal);
             return;
         }
         const { job } = createHostJob({
@@ -148,7 +154,7 @@ export class BgHostSession {
         startBackgroundJob({ reg: this.reg, pi: this.pi, ctx, job });
     }
 
-    private restoreTerminal(client: ProcessHostClient, snapshot: HostTaskSnapshot): void {
+    private restoreTerminal(client: ProcessHostClient, snapshot: HostTaskSnapshot, notify = true): void {
         const status = snapshot.status === "running" ? "failed" : snapshot.status;
         const job: BgJob = {
             id: snapshot.id,
@@ -158,15 +164,18 @@ export class BgHostSession {
             exitCode: snapshot.exitCode,
             logPath: snapshot.logPath,
             logError: snapshotLogError(snapshot),
+            error: snapshot.error,
+            stopReason: snapshot.stopReason,
             toolCallId: `restored:${snapshot.id}`,
             exit: Promise.resolve(exitFromCompletion({ status, exitCode: snapshot.exitCode })),
             abortController: new AbortController(),
             isBackgrounded: true,
             notified: snapshot.announced,
+            restored: true,
             persistNotified: () => persistNotification(client, snapshot.id),
         };
         add(this.reg, job);
         if (job.notified) forget(this.reg, job);
-        else sendTaskNotification({ reg: this.reg, pi: this.pi, job });
+        else if (notify) sendTaskNotification({ reg: this.reg, pi: this.pi, job });
     }
 }

@@ -63,19 +63,21 @@ export function completionSummary(job: BgJob): string {
     if (s === "killed") return `${prefix} was stopped${job.stopReason ? `: ${job.stopReason}` : ""}`;
     if (s === "failed") {
         const failed = `${prefix} failed with exit code ${job.exitCode ?? "unknown"}`;
-        return job.logError ? `${failed}; ${job.logError}` : failed;
+        const detail = job.error ?? job.logError;
+        return detail ? `${failed}; ${detail}` : failed;
     }
     const completed = `${prefix} completed${job.exitCode === undefined ? "" : ` (exit code ${job.exitCode})`}`;
     return job.logError ? `${completed}; full log unavailable: ${job.logError}` : completed;
 }
 
 /** Latch outcomes already surfaced by reads or deliberate stops. */
-export function markNotified(job: BgJob): void {
+export function markNotified(job: BgJob): boolean {
     job.notified = true;
     try {
-        job.persistNotified?.();
+        return job.persistNotified?.() !== false;
     } catch (error) {
         console.error("[bg-tasks] notification latch failed:", error);
+        return false;
     }
 }
 
@@ -87,7 +89,7 @@ export function sendTaskNotification(args: {
 }): boolean {
     const { reg, pi, job } = args;
     if (job.notified || (job.waiters ?? 0) > 0) return false;
-    markNotified(job);
+    if (!markNotified(job)) return false;
     const status = job.status as TerminalStatus;
     const summary = completionSummary(job);
 
