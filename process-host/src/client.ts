@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, watch } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, watch } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -25,26 +25,50 @@ import { snapshotLogError } from "./log-errors.ts";
 import { updateTaskMetadata } from "./durability.ts";
 import { HOST_PROTOCOL_VERSION } from "./protocol.ts";
 
+let piModuleOverride: string | undefined;
+
+/**
+ * Point the client at pi's package entry. Needed when sessions are constructed
+ * by code that does not run as the pi CLI (tests, benchmarks).
+ */
+export function setPiModule(url: string): void {
+    piModuleOverride = url;
+}
+
+function resolvePiModule(): string {
+    return piModuleOverride ?? piModuleUrl();
+}
+
 interface PendingRequest {
     resolve: (message: HostMessage) => void;
     reject: (error: Error) => void;
 }
 
 /**
- * Resolve pi's own package for the detached host, which runs outside pi's
- * extension loader and cannot resolve the package from a git/npm install.
+ * Locate pi's own package for the detached host, which runs outside pi's
+ * extension loader and cannot resolve the package from a git or npm install.
+ * The running pi entry lives inside the package, so walk up to its manifest and
+ * use the declared ESM entry.
  */
-function resolvePiModule(): string | undefined {
-    try {
-        return import.meta.resolve("@earendil-works/pi-coding-agent");
-    } catch {
-        // Not resolvable from this module; fall back to pi's entry point.
-    }
-    try {
-        const from = process.argv[1] ?? fileURLToPath(import.meta.url);
-        return pathToFileURL(createRequire(from).resolve("@earendil-works/pi-coding-agent")).href;
-    } catch {
-        return undefined;
+export function piModuleUrl(entry: string | undefined = process.argv[1]): string {
+    if (entry === undefined) throw new Error("Cannot locate pi: the pi entry path is unknown");
+    let dir = dirname(realpathSync(entry));
+    for (;;) {
+        const manifestPath = resolve(dir, "package.json");
+        if (existsSync(manifestPath)) {
+            const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+                name?: string;
+                exports?: Record<string, { import?: string }>;
+            };
+            if (manifest.name === "@earendil-works/pi-coding-agent") {
+                const target = manifest.exports?.["."]?.import;
+                if (target === undefined) throw new Error(`pi package has no ESM entry: ${manifestPath}`);
+                return pathToFileURL(resolve(dir, target)).href;
+            }
+        }
+        const parent = dirname(dir);
+        if (parent === dir) throw new Error(`Cannot locate pi's package from ${entry}`);
+        dir = parent;
     }
 }
 
@@ -94,11 +118,18 @@ export class ProcessHostClient {
     readonly hostKey: string;
     private readonly ownerPid: number;
     private readonly ownerSessionId?: string;
+    private readonly piModule: string;
 
-    constructor(hostKey: string, ownerPid: number = process.pid, ownerSessionId?: string) {
+    constructor(
+        hostKey: string,
+        ownerPid: number = process.pid,
+        ownerSessionId?: string,
+        piModule: string = resolvePiModule(),
+    ) {
         this.hostKey = hostKey;
         this.ownerPid = ownerPid;
         this.ownerSessionId = ownerSessionId;
+        this.piModule = piModule;
     }
 
     async start(task: StartTaskRequest): Promise<HostTaskHandle> {
@@ -462,7 +493,7 @@ export class ProcessHostClient {
                     return;
                 }
                 if (message.type === "ready") {
-                    if (message.protocolVersion !== undefined && message.protocolVersion !== HOST_PROTOCOL_VERSION) {
+                    if (message.protocolVersion !== HOST_PROTOCOL_VERSION) {
                         clearTimeout(timer);
                         socket.destroy();
                         finish(new Error(`Unsupported host protocol: ${message.protocolVersion}`));
@@ -540,12 +571,11 @@ export class ProcessHostClient {
         const paths = hostPaths(this.hostKey);
         await ensurePrivateDir(paths.root);
         const fd = openSync(paths.logPath, "a", 0o600);
-        const piModule = resolvePiModule();
         try {
             const child = spawn(process.execPath, ["--experimental-strip-types", hostEntry, this.hostKey], {
                 detached: true,
                 stdio: ["ignore", fd, fd],
-                env: piModule === undefined ? process.env : { ...process.env, PI_HOST_PI_MODULE: piModule },
+                env: { ...process.env, PI_HOST_PI_MODULE: this.piModule },
             });
             await new Promise<void>((resolve, reject) => {
                 child.once("error", reject);

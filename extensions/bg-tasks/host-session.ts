@@ -100,11 +100,8 @@ export class BgHostSession {
     private async restore(ctx: SessionContextLike, notifyTerminal = true): Promise<void> {
         const client = this.host;
         const ownerSessionId = this.ownerSessionId;
-        const isSubagent = this.identity?.subagentParentSessionId !== undefined;
-        const promoted = (await client.listTasks()).filter((snapshot) =>
-            snapshot.promoted
-            && (snapshot.ownerSessionId === ownerSessionId
-                || (snapshot.ownerSessionId === undefined && !isSubagent))
+        const promoted = (await client.listTasks()).filter(
+            (snapshot) => snapshot.promoted && snapshot.ownerSessionId === ownerSessionId,
         );
         const running = promoted.filter((snapshot) => snapshot.status === "running");
         const terminal = promoted
@@ -133,7 +130,9 @@ export class BgHostSession {
             handle = await client.resume(snapshot.id);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            await failTask(client.hostKey, snapshot.id, `Process host unavailable: ${message}`).catch(() => {});
+            await failTask(client.hostKey, snapshot.id, `Process host unavailable: ${message}`).catch((persistError) =>
+                console.error("[bg-tasks] failed-task persistence failed:", persistError)
+            );
             this.restoreTerminal(client, {
                 ...snapshot,
                 status: "failed",

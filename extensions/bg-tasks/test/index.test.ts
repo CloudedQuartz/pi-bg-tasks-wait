@@ -12,7 +12,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostPaths, readJson, resolveHostKey } from "../../../process-host/src/paths.ts";
-import { ProcessHostClient } from "../../../process-host/src/client.ts";
+import { ProcessHostClient, setPiModule } from "../../../process-host/src/client.ts";
+import { TEST_PI_MODULE } from "../../../process-host/test/support/pi-module.ts";
+
+setPiModule(TEST_PI_MODULE);
 import extension from "../index.ts";
 import { TASK_NOTIFICATION } from "../types.ts";
 
@@ -186,7 +189,7 @@ void describe("bash run_in_background → completion notification", () => {
         assert.ok(notification?.content.includes("<status>failed</status>"));
         assert.ok(notification);
         assert.match(notification.content, /Process host disconnected/);
-        const snapshot = await new ProcessHostClient(key).readSnapshot(id);
+        const snapshot = await new ProcessHostClient(key, undefined, undefined, TEST_PI_MODULE).readSnapshot(id);
         assert.equal(snapshot?.status, "failed");
         assert.equal(snapshot?.announced, true);
     });

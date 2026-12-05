@@ -378,7 +378,7 @@ async function main(): Promise<void> {
                 }
                 switch (message.type) {
                     case "hello":
-                        if (message.protocolVersion !== undefined && message.protocolVersion !== HOST_PROTOCOL_VERSION) {
+                        if (message.protocolVersion !== HOST_PROTOCOL_VERSION) {
                             send(socket, { type: "error", message: `Unsupported host protocol: ${message.protocolVersion}` });
                             socket.end();
                             break;

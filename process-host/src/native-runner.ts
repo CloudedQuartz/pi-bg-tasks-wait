@@ -5,13 +5,10 @@ import type { HostCompletion, StartTaskRequest } from "./protocol.ts";
 
 type PiModule = typeof import("@earendil-works/pi-coding-agent");
 
-// The host runs as a plain node process, so it cannot rely on pi's extension
-// loader to resolve pi's own package. The spawning client passes the resolved
-// path when the install has no local node_modules (git and npm sources).
-const piModule = process.env.PI_HOST_PI_MODULE;
-const pi = (piModule === undefined || piModule === ""
-    ? await import("@earendil-works/pi-coding-agent")
-    : await import(piModule)) as PiModule;
+// The spawning client passes pi's package entry because the host runs outside
+// pi's extension loader. Code running inside pi's own module graph resolves it
+// directly.
+const pi = (await import(process.env.PI_HOST_PI_MODULE ?? "@earendil-works/pi-coding-agent")) as PiModule;
 const { createBashToolDefinition, createLocalBashOperations } = pi;
 
 /** Run a command through Pi's native bash tool, teeing raw output to the task log. */
@@ -73,8 +70,11 @@ export async function runNativeTask(args: {
         );
         const structured = result.structuredContent as Record<string, unknown> | undefined;
         const exitCode = structured?.exit_code;
+        let status: HostCompletion["status"] = "completed";
+        if (signal.aborted) status = "killed";
+        else if (result.isError) status = "failed";
         return {
-            status: signal.aborted ? "killed" : result.isError ? "failed" : "completed",
+            status,
             ...(typeof exitCode === "number" ? { exitCode } : {}),
             result,
             ...(logError === undefined ? {} : { logError }),

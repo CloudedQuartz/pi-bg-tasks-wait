@@ -16,6 +16,7 @@ import { ProcessHostClient } from "../src/client.ts";
 import { hostPaths, readJson, registerSessionRoot, registerSubagentSession, resolveHostKey, resolveSessionIdentity, taskPaths } from "../src/paths.ts";
 import { runSingleCommandPrototype } from "../src/prototype.ts";
 import { runNativeTask } from "../src/native-runner.ts";
+import { TEST_PI_MODULE } from "./support/pi-module.ts";
 import { markAnnouncedSync } from "../src/durability.ts";
 import type { StartTaskRequest } from "../src/protocol.ts";
 
@@ -33,7 +34,7 @@ function taskId(): string {
 
 function makeClient(hostKey: string, ownerSessionId?: string): ProcessHostClient {
     hostKeys.add(hostKey);
-    const client = new ProcessHostClient(hostKey, process.pid, ownerSessionId);
+    const client = new ProcessHostClient(hostKey, process.pid, ownerSessionId, TEST_PI_MODULE);
     clients.push(client);
     return client;
 }
@@ -146,7 +147,7 @@ void describe("native process host", () => {
     void it("matches Pi's native result for stdout, stderr, and nonzero exit", async () => {
         const task = request("printf 'native-out'; printf 'native-err' >&2; exit 3");
         const direct = await runDirect(task);
-        const hosted = await runSingleCommandPrototype(task);
+        const hosted = await runSingleCommandPrototype(task, TEST_PI_MODULE);
         assert.equal(hosted.status, "failed");
         assert.deepEqual(comparableResult(hosted.result), comparableResult(direct));
     });
@@ -336,10 +337,10 @@ void describe("native process host", () => {
         const files = taskPaths(key, task.id);
         rmSync(files.metaPath);
         mkdirSync(files.metaPath);
-        await assert.rejects(handle.promote(), /Missing task metadata/);
-        await assert.rejects(handle.stop(), /Missing task metadata/);
+        await assert.rejects(handle.promote(), /Cannot read task metadata/);
+        await assert.rejects(handle.stop(), /Cannot read task metadata/);
         assert.equal((await done).status, "killed", "completion settles despite persistence failure");
-        await assert.rejects(client.markAnnounced(task.id), /Missing task metadata/);
+        await assert.rejects(client.markAnnounced(task.id), /Cannot read task metadata/);
         const meta = await readJson<{ pid: number }>(hostPaths(key).metaPath);
         assert.ok(meta?.pid && pidAlive(meta.pid), "host survives persistence failures");
         const valid = await client.start(request("echo after-metadata-failure"));
@@ -498,7 +499,8 @@ void describe("native process host", () => {
             if (entry.endsWith(".ts")) copyFileSync(join(sourceDir, entry), join(src, entry));
         }
         const hostScript = join(src, "host.ts");
-        const piModule = import.meta.resolve("@earendil-works/pi-coding-agent");
+        const piModule = TEST_PI_MODULE;
+        assert.match(piModule, /@earendil-works\/pi-coding-agent\/dist\//);
         const bareEnv = { ...process.env };
         delete bareEnv.PI_HOST_PI_MODULE;
         try {

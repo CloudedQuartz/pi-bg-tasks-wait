@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { ProcessHostClient } from "../src/client.ts";
 import { hostPaths, readJson } from "../src/paths.ts";
 import { runSingleCommandPrototype } from "../src/prototype.ts";
+import { TEST_PI_MODULE } from "../test/support/pi-module.ts";
 
 const count = Math.max(1, Number(process.env.BENCH_COUNT ?? 5));
 let sequence = 0;
@@ -29,7 +30,7 @@ function p95(values: number[]): number {
 
 async function sharedHostRun() {
     const hostKey = createHash("sha256").update(randomUUID()).digest("hex").slice(0, 32);
-    const client = new ProcessHostClient(hostKey);
+    const client = new ProcessHostClient(hostKey, undefined, undefined, TEST_PI_MODULE);
     const latencies: number[] = [];
     try {
         for (let index = 0; index < count; index++) {
@@ -58,7 +59,7 @@ async function perCommandHostRun() {
     const latencies: number[] = [];
     for (let index = 0; index < count; index++) {
         const started = performance.now();
-        await runSingleCommandPrototype(task());
+        await runSingleCommandPrototype(task(), TEST_PI_MODULE);
         latencies.push(performance.now() - started);
     }
     return { latencies };

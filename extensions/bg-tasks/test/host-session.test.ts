@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
 import { BgHostSession } from "../host-session.ts";
 import { BgRegistry } from "../registry.ts";
-import { ProcessHostClient } from "../../../process-host/src/client.ts";
+import { ProcessHostClient, setPiModule } from "../../../process-host/src/client.ts";
+import { TEST_PI_MODULE } from "../../../process-host/test/support/pi-module.ts";
+
+setPiModule(TEST_PI_MODULE);
 import { hostPaths, registerSessionRoot, registerSubagentSession, resolveHostKey } from "../../../process-host/src/paths.ts";
 
 const ui = {
@@ -42,7 +45,7 @@ void describe("session host lifecycle", () => {
             assert.equal((await handle.done).status, "completed");
             await parent.host.shutdown(false);
             await child.shutdown();
-            const snapshot = await new ProcessHostClient(hostKey).readSnapshot(handle.id);
+            const snapshot = await new ProcessHostClient(hostKey, undefined, undefined, TEST_PI_MODULE).readSnapshot(handle.id);
             assert.equal(snapshot?.ownerSessionId, rootId);
         } finally {
             await child.shutdown();

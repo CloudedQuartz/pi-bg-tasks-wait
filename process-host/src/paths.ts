@@ -28,7 +28,9 @@ export interface TaskPaths {
 }
 
 export function processStateDir(): string {
-    return join(tmpdir(), `pi-bg-tasks-${process.getuid?.() ?? "user"}`);
+    const uid = process.getuid?.();
+    if (uid === undefined) throw new Error("Background task state requires POSIX user IDs");
+    return join(tmpdir(), `pi-bg-tasks-${uid}`);
 }
 
 export async function ensurePrivateDir(path: string): Promise<void> {
@@ -94,10 +96,26 @@ export function atomicWriteJsonSync(path: string, value: unknown): void {
 }
 
 export async function readJson<T>(path: string): Promise<T | undefined> {
+    let text: string;
+    try {
+        text = await readFile(path, "utf8");
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+    }
+    return JSON.parse(text) as T;
+}
+
+/**
+ * Read a coordination file. Missing means absent; unreadable or corrupt means
+ * the record cannot be trusted, which callers treat as stale rather than absent.
+ */
+async function readCoordinationFile<T extends object>(path: string): Promise<T | undefined> {
     try {
         return JSON.parse(await readFile(path, "utf8")) as T;
-    } catch {
-        return undefined;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        return {} as T;
     }
 }
 
@@ -109,8 +127,11 @@ export async function readSessionHeader(sessionFile: string): Promise<SessionHea
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
         const firstLine = buffer.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0];
         return JSON.parse(firstLine) as SessionHeader;
-    } catch {
-        return undefined;
+    } catch (error) {
+        // A missing session file is the in-memory-session case. Any other read
+        // failure must not silently resolve a different root session.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
     } finally {
         await handle?.close();
     }
@@ -227,7 +248,7 @@ export async function removeFile(path: string): Promise<void> {
 /** Remove a stale host lock only if it is still the same owner record. */
 async function removeStaleHostLock(path: string, owner: { hostId?: string; pid?: number }): Promise<void> {
     if (!owner.pid || !owner.hostId || isProcessAlive(owner.pid)) return;
-    const current = await readJson<{ hostId?: string; pid?: number }>(path);
+    const current = await readCoordinationFile<{ hostId?: string; pid?: number }>(path);
     if (current?.hostId === owner.hostId && current.pid === owner.pid) await removeFile(path);
 }
 
@@ -245,7 +266,7 @@ export async function acquireHostLock(path: string, hostId: string): Promise<boo
         } finally {
             await removeFile(temp);
         }
-        const owner = await readJson<{ hostId?: string; pid?: number }>(path);
+        const owner = await readCoordinationFile<{ hostId?: string; pid?: number }>(path);
         if (owner?.pid) {
             if (isProcessAlive(owner.pid)) return false;
             await removeStaleHostLock(path, owner);
@@ -268,7 +289,7 @@ export async function acquireHostLock(path: string, hostId: string): Promise<boo
 
 /** Remove startup artifacts only while this host still owns the lock. */
 export async function ownsHostLock(path: string, hostId: string): Promise<boolean> {
-    const owner = await readJson<{ hostId?: string }>(path);
+    const owner = await readCoordinationFile<{ hostId?: string }>(path);
     return owner?.hostId === hostId;
 }
 
@@ -284,7 +305,7 @@ export async function sweepStaleHosts(maxAgeMs = 24 * 60 * 60 * 1_000): Promise<
     for (const name of names) {
         if (!/^[a-f0-9]{32}$/.test(name)) continue;
         const dir = join(root, name);
-        const meta = await readJson<{ pid: number }>(join(dir, "host.json"));
+        const meta = await readCoordinationFile<{ pid: number }>(join(dir, "host.json"));
         if (meta?.pid && isProcessAlive(meta.pid)) continue;
         try {
             const info = await stat(dir);

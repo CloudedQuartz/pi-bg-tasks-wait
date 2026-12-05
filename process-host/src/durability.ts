@@ -136,6 +136,26 @@ function metadata(value: HostTaskSnapshot | TaskMetadata): TaskMetadata {
 
 export type TaskMetadata = Omit<HostTaskSnapshot, "result">;
 
+/** Read task metadata, surfacing read failures instead of treating them as absent. */
+async function readTaskMetadata(hostKey: string, taskId: string): Promise<TaskMetadata | undefined> {
+    try {
+        return await readJson<TaskMetadata>(taskPaths(hostKey, taskId).metaPath);
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Cannot read task metadata for ${taskId}: ${message}`);
+    }
+}
+
+function readTaskMetadataSync(hostKey: string, taskId: string): TaskMetadata | undefined {
+    try {
+        return JSON.parse(readFileSync(taskPaths(hostKey, taskId).metaPath, "utf8")) as TaskMetadata;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Cannot read task metadata for ${taskId}: ${message}`);
+    }
+}
+
 async function writeMetadataUnlocked(hostKey: string, taskId: string, value: HostTaskSnapshot | TaskMetadata): Promise<void> {
     const files = taskPaths(hostKey, taskId);
     const data = metadata(value);
@@ -168,7 +188,7 @@ export async function updateTaskMetadata(
     update: (snapshot: TaskMetadata) => TaskMetadata,
 ): Promise<void> {
     await withMetadataLock(hostKey, taskId, async () => {
-        const snapshot = await readJson<TaskMetadata>(taskPaths(hostKey, taskId).metaPath);
+        const snapshot = await readTaskMetadata(hostKey, taskId);
         if (!snapshot) throw new Error(`Missing task metadata: ${taskId}`);
         await writeMetadataUnlocked(hostKey, taskId, update(snapshot));
     });
@@ -177,8 +197,8 @@ export async function updateTaskMetadata(
 /** Persist the exactly-once notification latch before delivery. */
 export function markAnnouncedSync(hostKey: string, taskId: string): boolean {
     return withMetadataLockSync(hostKey, taskId, () => {
-        const files = taskPaths(hostKey, taskId);
-        const snapshot = JSON.parse(readFileSync(files.metaPath, "utf8")) as TaskMetadata;
+        const snapshot = readTaskMetadataSync(hostKey, taskId);
+        if (!snapshot) throw new Error(`Missing task metadata: ${taskId}`);
         if (snapshot.status === "running" || snapshot.announced) return false;
         writeMetadataUnlockedSync(hostKey, taskId, { ...snapshot, announced: true });
         return true;
