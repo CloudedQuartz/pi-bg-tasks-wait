@@ -3,8 +3,9 @@ import { closeSync, existsSync, openSync, watch } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
     ensurePrivateDir,
@@ -27,6 +28,24 @@ import { HOST_PROTOCOL_VERSION } from "./protocol.ts";
 interface PendingRequest {
     resolve: (message: HostMessage) => void;
     reject: (error: Error) => void;
+}
+
+/**
+ * Resolve pi's own package for the detached host, which runs outside pi's
+ * extension loader and cannot resolve the package from a git/npm install.
+ */
+function resolvePiModule(): string | undefined {
+    try {
+        return import.meta.resolve("@earendil-works/pi-coding-agent");
+    } catch {
+        // Not resolvable from this module; fall back to pi's entry point.
+    }
+    try {
+        const from = process.argv[1] ?? fileURLToPath(import.meta.url);
+        return pathToFileURL(createRequire(from).resolve("@earendil-works/pi-coding-agent")).href;
+    } catch {
+        return undefined;
+    }
 }
 
 interface CompletionWaiter {
@@ -521,10 +540,12 @@ export class ProcessHostClient {
         const paths = hostPaths(this.hostKey);
         await ensurePrivateDir(paths.root);
         const fd = openSync(paths.logPath, "a", 0o600);
+        const piModule = resolvePiModule();
         try {
             const child = spawn(process.execPath, ["--experimental-strip-types", hostEntry, this.hostKey], {
                 detached: true,
                 stdio: ["ignore", fd, fd],
+                env: piModule === undefined ? process.env : { ...process.env, PI_HOST_PI_MODULE: piModule },
             });
             await new Promise<void>((resolve, reject) => {
                 child.once("error", reject);

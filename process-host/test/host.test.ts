@@ -1,8 +1,8 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -486,6 +486,44 @@ void describe("native process host", () => {
             assert.notEqual(await resolveHostKey(child, "child"), await resolveHostKey(undefined, "unrelated"));
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    void it("boots from an install without node_modules", async () => {
+        const root = mkdtempSync(join(tmpdir(), "bg-host-bare-"));
+        const src = join(root, "src");
+        mkdirSync(src);
+        const sourceDir = fileURLToPath(new URL("../src", import.meta.url));
+        for (const entry of readdirSync(sourceDir)) {
+            if (entry.endsWith(".ts")) copyFileSync(join(sourceDir, entry), join(src, entry));
+        }
+        const hostScript = join(src, "host.ts");
+        const piModule = import.meta.resolve("@earendil-works/pi-coding-agent");
+        const bareEnv = { ...process.env };
+        delete bareEnv.PI_HOST_PI_MODULE;
+        try {
+            // Without the resolved module the copy resolves pi from the filesystem
+            // and dies on import, which is the git/npm install failure mode.
+            const unresolvable = spawnSync(process.execPath, ["--experimental-strip-types", hostScript, await testKey("bare-neg")], {
+                env: bareEnv,
+                stdio: "ignore",
+                timeout: 10_000,
+            });
+            assert.notEqual(unresolvable.status, 0, "copy cannot import pi without the resolved module");
+
+            const key = await testKey("bare");
+            const child = spawn(process.execPath, ["--experimental-strip-types", hostScript, key], {
+                detached: true,
+                stdio: "ignore",
+                env: { ...bareEnv, PI_HOST_PI_MODULE: piModule },
+            });
+            child.unref();
+            await waitForFile(hostPaths(key).metaPath);
+            const meta = await readJson<{ pid: number }>(hostPaths(key).metaPath);
+            assert.ok(meta?.pid, "host booted from a tree without node_modules");
+            process.kill(meta.pid, "SIGKILL");
+        } finally {
+            rmSync(root, { recursive: true, force: true });
         }
     });
 });

@@ -1,11 +1,18 @@
 import { appendFileSync } from "node:fs";
-import {
-    createBashToolDefinition,
-    createLocalBashOperations,
-    type ExtensionToolContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { HostCompletion, StartTaskRequest } from "./protocol.ts";
+
+type PiModule = typeof import("@earendil-works/pi-coding-agent");
+
+// The host runs as a plain node process, so it cannot rely on pi's extension
+// loader to resolve pi's own package. The spawning client passes the resolved
+// path when the install has no local node_modules (git and npm sources).
+const piModule = process.env.PI_HOST_PI_MODULE;
+const pi = (piModule === undefined || piModule === ""
+    ? await import("@earendil-works/pi-coding-agent")
+    : await import(piModule)) as PiModule;
+const { createBashToolDefinition, createLocalBashOperations } = pi;
 
 /** Run a command through Pi's native bash tool, teeing raw output to the task log. */
 export async function runNativeTask(args: {
