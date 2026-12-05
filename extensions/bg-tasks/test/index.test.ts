@@ -598,17 +598,12 @@ void describe("subagent task handoff", () => {
             assert.ok(!parentList.content[0].text.includes(childTaskId), "child tasks stay private until adoption");
 
             await child.handlers.get("session_shutdown")!({ reason: "quit" }, {});
-            const deadline = Date.now() + 3_000;
-            let adoptedList = "";
-            while (Date.now() < deadline) {
-                adoptedList = (await parent.tools.get("bg_list")!.execute("tc-sub-list-adopted", {}, undefined, undefined, parentCtx)).content[0].text;
-                if (adoptedList.includes(childTaskId)) break;
-                await sleep(20);
-            }
-            assert.ok(adoptedList.includes(childTaskId), "parent registry adopts the child task");
             parent.events.emit("subagents:child:disposed", { sessionId: childId });
 
-            await sleep(2_500);
+            // Listing refreshes the registry; wait for both completions before using it.
+            await waitForMessages(parent, 2, 5_000);
+            const adoptedList = await parent.tools.get("bg_list")!.execute("tc-sub-list-adopted", {}, undefined, undefined, parentCtx);
+            assert.ok(adoptedList.content[0].text.includes(childTaskId), "parent registry adopts the child task");
             const adoptedNotifications = parent.messages.filter((message) =>
                 message.customType === TASK_NOTIFICATION && message.content.includes(`<task_id>${childTaskId}</task_id>`)
             );
@@ -641,25 +636,20 @@ void describe("subagent task handoff", () => {
         writeFileSync(childFile, `${JSON.stringify({ type: "session", version: 3, id: childId, parentSession: parentId, timestamp: new Date().toISOString(), cwd: process.cwd() })}\n`);
         const parent = await startSession({ sessionId: parentId, sessionFile: parentFile });
         const child = startExtension({ sessionId: childId, sessionFile: childFile });
-        const parentCtx = { ...uiCtx, sessionManager: parent.sessionManager };
         const childCtx = { ...uiCtx, sessionManager: child.sessionManager };
         try {
             parent.events.emit("subagents:child:session-created", { sessionId: childId, parentSessionId: parentId });
             await child.handlers.get("session_start")!({}, {});
-            const childTaskId = await startBackground(child, "sleep 5; echo child-released", childCtx);
+            const childTaskId = await startBackground(child, "sleep 2; echo child-released", childCtx);
 
-            // Real in-process subagents never emit session_shutdown: the parent
-            // releases the child on disposal instead.
+            // Simulate disposal without the child's shutdown handler.
             parent.events.emit("subagents:child:disposed", { sessionId: childId });
 
-            const deadline = Date.now() + 3_000;
-            let listed = "";
-            while (Date.now() < deadline) {
-                listed = (await parent.tools.get("bg_list")!.execute("tc-release", {}, undefined, undefined, parentCtx)).content[0].text;
-                if (listed.includes(childTaskId)) break;
-                await sleep(20);
-            }
-            assert.ok(listed.includes(childTaskId), "parent adopts child work after disposal");
+            await waitForMessages(parent);
+            assert.ok(parent.messages[0].content.includes(`<task_id>${childTaskId}</task_id>`));
+            assert.match(parent.messages[0].content, /<status>completed<\/status>/);
+            assert.match(parent.messages[0].content, /child-released/);
+            assert.equal(child.messages.length, 0, "released child does not notify");
         } finally {
             await parent.handlers.get("session_shutdown")!({ reason: "quit" }, {}).catch(() => {});
             rmSync(dir, { recursive: true, force: true });

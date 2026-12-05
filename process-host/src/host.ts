@@ -148,7 +148,6 @@ async function main(): Promise<void> {
         }
     };
 
-    /** Release another session's work: adopt its promoted tasks, stop the rest, drop its connection. */
     /** Adopt promoted tasks along their own lineage edge. */
     const adoptToParent = async (tasksToAdopt: TaskRecord[]): Promise<void> => {
         pendingAdoptions++;
@@ -173,11 +172,8 @@ async function main(): Promise<void> {
             send(socket, { type: "error", requestId, message: "Cannot release the requesting session" });
             return;
         }
+        // Normal child shutdown may have already detached and transferred its work.
         const peers = [...clients].filter(([, client]) => client.ownerSessionId === ownerSessionId).map(([peer]) => peer);
-        if (peers.length === 0) {
-            send(socket, { type: "error", requestId, message: `No connection owns session: ${ownerSessionId}` });
-            return;
-        }
         const owned = [...tasks.values()].filter((task) => task.ownerSessionId === ownerSessionId);
         await adoptToParent(owned);
         await stopAndWait(owned.filter((task) => isActive(task.status) && !task.promoted));

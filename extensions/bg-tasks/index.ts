@@ -41,8 +41,8 @@ export default function (pi: ExtensionAPI): void {
         if (typeof event.sessionId !== "string" || !sessionContext) return;
         const ctx = sessionContext;
         const childSessionId = event.sessionId;
-        // Child sessions do not emit session_shutdown, so the parent releases the
-        // child's work here: promoted tasks transfer, unpromoted ones stop.
+        // Release any work the child's shutdown left behind, then start watching
+        // adopted tasks whether shutdown or release transferred them.
         void (async () => {
             await host.releaseChild(childSessionId);
             await host.refresh(ctx);
