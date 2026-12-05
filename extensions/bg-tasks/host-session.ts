@@ -2,9 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ProcessHostClient, type HostTaskHandle } from "../../process-host/src/client.ts";
 import { failTask, markAnnouncedSync } from "../../process-host/src/durability.ts";
 import {
-    registerSessionOwner,
     resolveSessionIdentity,
-    sessionOwner,
     type ResolvedSessionIdentity,
 } from "../../process-host/src/paths.ts";
 import { snapshotLogError } from "../../process-host/src/log-errors.ts";
@@ -66,7 +64,6 @@ export class BgHostSession {
             ctx.sessionManager.getSessionId(),
         );
         this.identity = identity;
-        registerSessionOwner(identity.sessionId, this.ownerSessionId);
         this.client = new ProcessHostClient(identity.hostKey, process.pid, identity.sessionId);
         await this.restore(ctx);
     }
@@ -89,8 +86,9 @@ export class BgHostSession {
             if (identity.subagentParentSessionId === undefined) {
                 await client.shutdown(true, identity.rootSessionId);
             } else {
-                const parentOwner = sessionOwner(identity.subagentParentSessionId) ?? identity.rootSessionId;
-                await client.detach(parentOwner);
+                // Ownership transfers along the lineage edge: the immediate parent
+                // owns the work, exactly as the host does when a client disappears.
+                await client.detach(identity.subagentParentSessionId);
             }
         } catch (error) {
             console.error("[bg-tasks] process host shutdown failed:", error);

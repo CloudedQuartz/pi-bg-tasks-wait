@@ -147,7 +147,6 @@ export interface ResolvedSessionIdentity {
 
 interface SessionLineage {
     roots: Map<string, string>;
-    owners: Map<string, string>;
     subagentParents: Map<string, string>;
 }
 
@@ -155,29 +154,19 @@ interface SessionLineage {
 const lineageGlobal = globalThis as typeof globalThis & { __piBgTasksWaitLineage?: SessionLineage };
 const lineage = lineageGlobal.__piBgTasksWaitLineage ?? {
     roots: new Map(),
-    owners: new Map(),
     subagentParents: new Map(),
 };
 lineageGlobal.__piBgTasksWaitLineage = lineage;
 const sessionRoots = lineage.roots;
-const sessionOwners = lineage.owners;
 const subagentParents = lineage.subagentParents;
 
 export function registerSessionRoot(sessionId: string, rootSessionId: string): void {
     sessionRoots.set(sessionId, rootSessionId);
 }
 
-export function registerSessionOwner(sessionId: string, ownerSessionId: string): void {
-    sessionOwners.set(sessionId, ownerSessionId);
-}
-
 export function registerSubagentSession(sessionId: string, parentSessionId: string): void {
     subagentParents.set(sessionId, parentSessionId);
     registerSessionRoot(sessionId, sessionRoots.get(parentSessionId) ?? parentSessionId);
-}
-
-export function sessionOwner(sessionId: string): string | undefined {
-    return sessionOwners.get(sessionId);
 }
 
 /** Resolve the root session identity so /fork, /clone, and subagents reconnect to the same host. */
