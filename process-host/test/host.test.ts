@@ -480,12 +480,14 @@ void describe("native process host", () => {
         const key = await testKey("release");
         const parent = makeClient(key, "parent-owner");
         const child = makeClient(key, "child-owner");
-        const kept = await child.start(request("sleep 30", { promoted: true, ownerSessionId: "child-owner" }));
+        const kept = await child.start(request("sleep 30", { promoted: true, ownerSessionId: "child-owner", parentSessionId: "parent-owner" }));
         const dropped = await child.start(request("sleep 30", { promoted: false, ownerSessionId: "child-owner" }));
 
-        await parent.releaseSession("child-owner", "parent-owner");
+        await parent.releaseSession("child-owner");
 
-        assert.equal((await parent.readSnapshot(kept.id))?.ownerSessionId, "parent-owner", "promoted work transfers");
+        const adopted = await parent.readSnapshot(kept.id);
+        assert.equal(adopted?.ownerSessionId, "parent-owner", "promoted work transfers");
+        assert.equal(adopted?.status, "running", "released work is not reported as failed");
         assert.equal((await dropped.done).status, "killed", "unpromoted work stops");
         const after = await parent.start(request("echo parent-alive"));
         assert.equal((await after.done).status, "completed", "caller stays connected");

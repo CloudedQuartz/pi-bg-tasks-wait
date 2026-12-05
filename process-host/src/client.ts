@@ -44,6 +44,22 @@ interface PendingRequest {
     reject: (error: Error) => void;
 }
 
+/** The host deliberately released this session; its tasks now belong to the parent. */
+export class HostReleasedError extends Error {
+    constructor(message = "Task ownership moved to the parent session") {
+        super(message);
+        this.name = "HostReleasedError";
+    }
+}
+
+/** A live host speaks a different protocol; retrying or spawning cannot resolve it. */
+export class HostProtocolMismatchError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "HostProtocolMismatchError";
+    }
+}
+
 /**
  * Locate pi's own package for the detached host, which runs outside pi's
  * extension loader and cannot resolve the package from a git or npm install.
@@ -114,6 +130,8 @@ export class ProcessHostClient {
     private readonly waiters = new Map<string, Set<CompletionWaiter>>();
     private readonly updateListeners = new Map<string, Set<(result: AgentToolResult<any>) => void>>();
     private readonly lastUpdateSeq = new Map<string, number>();
+    /** Set when the host closes this connection deliberately, not as a failure. */
+    private released = false;
 
     readonly hostKey: string;
     private readonly ownerPid: number;
@@ -364,9 +382,11 @@ export class ProcessHostClient {
             )));
     }
 
-    /** Release another session's tasks (adopt promoted ones) without disconnecting this client. */
-    async releaseSession(ownerSessionId: string, adoptToSessionId: string): Promise<void> {
-        await this.rpc("release", "released", { ownerSessionId, adoptToSessionId });
+    /** Release another session's work; the host adopts it along its lineage edge. */
+    async releaseSession(ownerSessionId: string): Promise<void> {
+        // Nothing to release when no host exists: no live task can be owned by it.
+        if (!existsSync(hostPaths(this.hostKey).socketPath)) return;
+        await this.rpc("release", "released", { ownerSessionId });
     }
 
     async shutdown(keepPromoted = true, adoptToSessionId?: string): Promise<void> {
@@ -450,7 +470,8 @@ export class ProcessHostClient {
             try {
                 await this.connectSocket();
                 return;
-            } catch {
+            } catch (error) {
+                if (error instanceof HostProtocolMismatchError) throw error;
                 // Stale socket: spawn a replacement host below.
             }
         }
@@ -466,6 +487,7 @@ export class ProcessHostClient {
                 await this.connectSocket();
                 return;
             } catch (error) {
+                if (error instanceof HostProtocolMismatchError) throw error;
                 lastError = error;
                 await new Promise((resolve) => setTimeout(resolve, 50));
             }
@@ -521,17 +543,23 @@ export class ProcessHostClient {
             socket.once("close", () => {
                 clearTimeout(timer);
                 const wasActive = this.socket === socket;
+                const reason = this.released ? new HostReleasedError() : new Error("Process host disconnected");
                 if (wasActive) {
                     this.socket = undefined;
-                    this.rejectPending(new Error("Process host disconnected"));
-                    this.rejectWaiters(new Error("Process host disconnected"));
+                    this.released = false;
+                    this.rejectPending(reason);
+                    this.rejectWaiters(reason);
                 }
-                finish(new Error("Process host disconnected before ready"));
+                finish(reason);
             });
         });
     }
 
-    private handleMessage(message: HostMessage): void {
+    private async handleMessage(message: HostMessage): Promise<void> {
+        if (message.type === "releasing") {
+            this.released = true;
+            return;
+        }
         if (message.type === "update") {
             const lastSeq = this.lastUpdateSeq.get(message.taskId) ?? 0;
             if (message.update.seq <= lastSeq) return;

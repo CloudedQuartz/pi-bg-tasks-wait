@@ -1,6 +1,6 @@
 /** Background-job lifecycle and host-handle wiring. */
 
-import type { ProcessHostClient, HostTaskHandle } from "../../process-host/src/client.ts";
+import { HostReleasedError, type ProcessHostClient, type HostTaskHandle } from "../../process-host/src/client.ts";
 import { markAnnouncedSync, failTask } from "../../process-host/src/durability.ts";
 import { completionLogError } from "../../process-host/src/log-errors.ts";
 import type { HostCompletion } from "../../process-host/src/protocol.ts";
@@ -65,6 +65,11 @@ export function createHostJob(args: {
             if (completion.stopReason !== undefined && job) job.stopReason ??= completion.stopReason;
             return exitFromCompletion(completion);
         }, async (error) => {
+            if (error instanceof HostReleasedError) {
+                // The parent took over this session's work; its record must not be rewritten.
+                if (job) job.detached = true;
+                throw error;
+            }
             const message = error instanceof Error ? error.message : String(error);
             await failTask(client.hostKey, id, message).catch((persistError) =>
                 console.error("[bg-tasks] host-loss persistence failed:", persistError)

@@ -65,7 +65,7 @@ export type ClientMessage =
     | { type: "stop"; requestId: string; taskId: string; reason?: string }
     | { type: "announce"; requestId: string; taskId: string }
     | { type: "detach"; requestId: string; ownerSessionId?: string; adoptToSessionId?: string }
-    | { type: "release"; requestId: string; ownerSessionId: string; adoptToSessionId?: string }
+    | { type: "release"; requestId: string; ownerSessionId: string }
     | { type: "shutdown"; requestId: string; keepPromoted: boolean; adoptToSessionId?: string; ownerSessionId?: string };
 
 export type HostMessage =
@@ -79,6 +79,7 @@ export type HostMessage =
     | { type: "announced"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "detached"; requestId: string }
     | { type: "released"; requestId: string }
+    | { type: "releasing" }
     | { type: "shutdown-complete"; requestId: string }
     | { type: "error"; requestId?: string; message: string };
 

@@ -149,22 +149,41 @@ async function main(): Promise<void> {
     };
 
     /** Release another session's work: adopt its promoted tasks, stop the rest, drop its connection. */
+    /** Adopt promoted tasks along their own lineage edge. */
+    const adoptToParent = async (tasksToAdopt: TaskRecord[]): Promise<void> => {
+        pendingAdoptions++;
+        try {
+            await Promise.all(tasksToAdopt.filter((task) => task.promoted && task.parentSessionId !== undefined).map((task) => {
+                task.ownerSessionId = task.parentSessionId as string;
+                return persist(task, false);
+            }));
+        } finally {
+            pendingAdoptions--;
+            maybeExit();
+        }
+    };
+
+    /** Release another session's work: tell its connection this is deliberate, then close it. */
     const release = async (
         socket: Socket,
         requestId: string,
         ownerSessionId: string,
-        adoptToSessionId?: string,
     ): Promise<void> => {
-        const owned = [...tasks.values()].filter((task) => task.ownerSessionId === ownerSessionId);
-        const stopping = owned.filter((task) => isActive(task.status) && !task.promoted);
-        if (adoptToSessionId !== undefined) await adoptPromoted(owned, adoptToSessionId);
-        await stopAndWait(stopping);
-        for (const [peer, client] of clients) {
-            if (client.ownerSessionId !== ownerSessionId) continue;
-            clients.delete(peer);
-            peer.end();
+        if (ownerSessionId === clients.get(socket)?.ownerSessionId) {
+            send(socket, { type: "error", requestId, message: "Cannot release the requesting session" });
+            return;
         }
+        const peers = [...clients].filter(([, client]) => client.ownerSessionId === ownerSessionId).map(([peer]) => peer);
+        if (peers.length === 0) {
+            send(socket, { type: "error", requestId, message: `No connection owns session: ${ownerSessionId}` });
+            return;
+        }
+        const owned = [...tasks.values()].filter((task) => task.ownerSessionId === ownerSessionId);
+        await adoptToParent(owned);
+        await stopAndWait(owned.filter((task) => isActive(task.status) && !task.promoted));
+        for (const peer of peers) send(peer, { type: "releasing" });
         send(socket, { type: "released", requestId });
+        for (const peer of peers) peer.end();
     };
 
     const stopUnpromoted = (sessionId?: string): void => {
@@ -427,7 +446,7 @@ async function main(): Promise<void> {
                             .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
                         break;
                     case "release":
-                        void release(socket, message.requestId, message.ownerSessionId, message.adoptToSessionId)
+                        void release(socket, message.requestId, message.ownerSessionId)
                             .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
                         break;
                     case "shutdown":
