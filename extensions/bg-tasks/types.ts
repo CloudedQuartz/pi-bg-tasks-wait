@@ -17,9 +17,11 @@ export function isTerminalStatus(status: JobStatus): boolean {
 }
 
 /** Exit code or signal; Node uses a null code for signal deaths. */
-export interface SpawnExit {
-    code: number | null;
-    signal: NodeJS.Signals | null;
+/** Terminal outcome of a job. The status is authoritative; a code exists only when known. */
+export interface JobOutcome {
+    status: JobStatus;
+    code?: number;
+    signal?: NodeJS.Signals | null;
 }
 
 export interface BgJob {
@@ -32,7 +34,7 @@ export interface BgJob {
     logPath: string;
     toolCallId: string;
     /** Native Pi execution promise, translated to the registry's exit shape. */
-    exit: Promise<SpawnExit>;
+    exit: Promise<JobOutcome>;
     /** Native Pi execution is cancelled through this controller. */
     abortController: AbortController;
     donePromise?: Promise<void>;

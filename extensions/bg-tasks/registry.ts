@@ -7,7 +7,7 @@ import {
     RECENT_TERMINAL_KEEP,
     type BgJob,
     type BackgroundReason,
-    type SpawnExit,
+    type JobOutcome,
 } from "./types.ts";
 
 /** One registry per session, threaded through every tool and helper. */
@@ -46,7 +46,7 @@ export function createRunningJob(args: {
     command: string;
     logPath: string;
     toolCallId: string;
-    exit: Promise<SpawnExit>;
+    exit: Promise<JobOutcome>;
     abortController: AbortController;
     name?: string;
     isBackgrounded?: boolean;

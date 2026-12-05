@@ -20,7 +20,7 @@ function mkJob(over: Partial<BgJob> = {}): BgJob {
         status: "running",
         logPath: "/tmp/pi-bg-tasks/x.log",
         toolCallId: "tc-1",
-        exit: Promise.resolve({ code: 0, signal: null }),
+        exit: Promise.resolve({ status: "completed", code: 0 }),
         abortController: new AbortController(),
         isBackgrounded: true,
         ...over,
@@ -112,7 +112,7 @@ void describe("createRunningJob", () => {
             command: "ls",
             logPath: "/tmp/pi-bg-tasks/bash-abcdefgh.log",
             toolCallId: "tc-9",
-            exit: Promise.resolve({ code: 0, signal: null }),
+            exit: Promise.resolve({ status: "completed", code: 0 }),
             abortController: new AbortController(),
         });
         assert.equal(job.status, "running");

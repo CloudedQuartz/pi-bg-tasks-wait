@@ -42,7 +42,7 @@ function mkJob(over: Partial<BgJob> = {}): BgJob {
         exitCode: 0,
         logPath: "/tmp/pi-bg-tasks/bash-abcd1234.log",
         toolCallId: "tc-42",
-        exit: Promise.resolve({ code: 0, signal: null }),
+        exit: Promise.resolve({ status: "completed", code: 0 }),
         abortController: new AbortController(),
         isBackgrounded: true,
         ...over,

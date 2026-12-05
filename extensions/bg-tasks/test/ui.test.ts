@@ -28,7 +28,7 @@ function mkRunningJob(reg: BgRegistry, over: Partial<BgJob> = {}): BgJob {
         command: "sleep 60",
         logPath: "/tmp/pi-bg-tasks/test.log",
         toolCallId: "tc-1",
-        exit: Promise.resolve({ code: 0, signal: null }),
+        exit: Promise.resolve({ status: "completed", code: 0 }),
         abortController: new AbortController(),
         ...over,
     });

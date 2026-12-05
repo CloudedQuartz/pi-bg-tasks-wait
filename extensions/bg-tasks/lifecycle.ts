@@ -9,7 +9,7 @@ import {
     isTerminalStatus,
     type BgJob,
     type JobStatus,
-    type SpawnExit,
+    type JobOutcome,
     type UiContext,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
@@ -19,11 +19,12 @@ import { renderStatusPill } from "./ui.ts";
 
 type HostUpdateResult = Parameters<Parameters<HostTaskHandle["onUpdate"]>[0]>[0];
 
-export function exitFromCompletion(completion: HostCompletion): SpawnExit {
-    if (completion.status === "killed") return { code: null, signal: "SIGKILL" };
+/** Carry the host's authoritative status through; never invent an exit code. */
+export function exitFromCompletion(completion: HostCompletion): JobOutcome {
+    if (completion.status === "killed") return { status: "killed", signal: "SIGKILL" };
     return {
-        code: completion.status === "completed" ? completion.exitCode ?? 0 : completion.exitCode ?? 1,
-        signal: null,
+        status: completion.status,
+        ...(completion.exitCode === undefined ? {} : { code: completion.exitCode }),
     };
 }
 
@@ -100,8 +101,8 @@ export function startBackgroundJob(args: {
         if (job.detached) return;
         completeJob({
             job,
-            code: result.code,
-            signal: result.signal,
+            status: result.status,
+            ...(result.code === undefined ? {} : { code: result.code }),
             reg,
             pi,
             ctx,
@@ -109,7 +110,7 @@ export function startBackgroundJob(args: {
     }, (error) => {
         if (job.detached || isTerminalStatus(job.status)) return;
         job.logError = error instanceof Error ? error.message : String(error);
-        completeJob({ job, code: 1, reg, pi, ctx });
+        completeJob({ job, status: "failed", reg, pi, ctx });
     });
     renderStatusPill(reg, ctx);
 }
@@ -117,16 +118,16 @@ export function startBackgroundJob(args: {
 /** Mark terminal, notify once if needed, and refresh the pill. */
 export function completeJob(args: {
     job: BgJob;
-    code: number | null | undefined;
-    /** The signal that killed the job, when it died by signal. */
-    signal?: NodeJS.Signals | null;
+    /** Authoritative terminal status; an exit code is only recorded when known. */
+    status: JobStatus;
+    code?: number;
     reg: BgRegistry;
     pi: Pick<ExtensionAPI, "sendMessage">;
     ctx: UiContext;
 }): void {
     if (isTerminalStatus(args.job.status)) return;
     const finished = args.job;
-    markTerminal(finished, statusFromExit(args.code, args.signal), args.code ?? undefined);
+    markTerminal(finished, args.status, args.code);
     if (!finished.isBackgrounded) markNotified(finished);
     else if (!finished.detached) sendTaskNotification({ reg: args.reg, pi: args.pi, job: finished });
     renderStatusPill(args.reg, args.ctx);
@@ -148,15 +149,6 @@ export function markTerminal(
     job.donePromise = undefined;
 }
 
-/** Signals are killed; only exit code 0 is completed. */
-export function statusFromExit(
-    code: number | null | undefined,
-    signal?: NodeJS.Signals | null
-): JobStatus {
-    if (signal) return "killed";
-    return code === 0 ? "completed" : "failed";
-}
-
 /** Create a job's donePromise (bg_wait awaits it). Idempotent. */
 export function ensureCompletionPromise(job: BgJob): Promise<void> {
     if (job.donePromise) return job.donePromise;
@@ -172,7 +164,7 @@ export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: strin
     job.abortController.abort();
     const exit = job.exit.then(() => undefined);
     const cleanup = () => {
-        if (!isTerminalStatus(job.status)) markTerminal(job, "failed", 1);
+        if (!isTerminalStatus(job.status)) markTerminal(job, "failed");
         // Stops latch in memory before abort; persist once the host records terminal state.
         markNotified(job);
         forget(reg, job);

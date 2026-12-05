@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import {
     completeJob,
     markTerminal,
-    statusFromExit,
     startBackgroundJob,
     terminateJobSilently,
 } from "../lifecycle.ts";
 import { add, BgRegistry, createRunningJob, newJobId } from "../registry.ts";
 import { markNotified } from "../notify.ts";
-import type { BgJob, SpawnExit, UiContext } from "../types.ts";
+import type { BgJob, JobOutcome, UiContext } from "../types.ts";
 
 const uiCtx = {
     ui: {
@@ -34,24 +33,12 @@ function mkJob(over: Partial<BgJob> = {}): BgJob {
         status: "running",
         logPath: "/tmp/pi-bg-tasks/bash-test0001.log",
         toolCallId: "tc-1",
-        exit: Promise.resolve({ code: 0, signal: null }),
+        exit: Promise.resolve({ status: "completed", code: 0 }),
         abortController: new AbortController(),
         isBackgrounded: true,
         ...over,
     };
 }
-
-void describe("statusFromExit", () => {
-    void it("maps exit results to statuses", () => {
-        assert.equal(statusFromExit(0, null), "completed");
-        assert.equal(statusFromExit(1, null), "failed");
-        assert.equal(statusFromExit(127, null), "failed");
-        assert.equal(statusFromExit(null, "SIGTERM"), "killed");
-        assert.equal(statusFromExit(null, "SIGKILL"), "killed");
-        // A code of null without a signal (shouldn't happen) counts as failed.
-        assert.equal(statusFromExit(null, null), "failed");
-    });
-});
 
 void describe("markTerminal", () => {
     void it("is idempotent and resolves the done promise once", async () => {
@@ -79,8 +66,8 @@ void describe("completeJob", () => {
         const { reg, pi, messages } = harness();
         const job = mkJob();
         add(reg, job);
-        completeJob({ job, code: 0, reg, pi: pi as never, ctx: uiCtx });
-        completeJob({ job, code: 0, reg, pi: pi as never, ctx: uiCtx });
+        completeJob({ job, status: "completed", code: 0, reg, pi: pi as never, ctx: uiCtx });
+        completeJob({ job, status: "completed", code: 0, reg, pi: pi as never, ctx: uiCtx });
         assert.equal(messages.length, 1);
         assert.equal(reg.jobs.has(job.id), false, "evicted after notify");
     });
@@ -90,7 +77,7 @@ void describe("completeJob", () => {
         const job = mkJob();
         add(reg, job);
         markNotified(job);
-        completeJob({ job, code: null, signal: "SIGTERM", reg, pi: pi as never, ctx: uiCtx });
+        completeJob({ job, status: "killed", reg, pi: pi as never, ctx: uiCtx });
         assert.equal(messages.length, 0);
         assert.equal(job.status, "killed");
     });
@@ -100,7 +87,7 @@ void describe("terminateJobSilently — native cancellation suppresses notificat
     void it("handles a rejected stop without an unhandled rejection", async () => {
         const { reg, pi, messages } = harness();
         let rejectExit!: (error: Error) => void;
-        const exit = new Promise<SpawnExit>((_resolve, reject) => { rejectExit = reject; });
+        const exit = new Promise<JobOutcome>((_resolve, reject) => { rejectExit = reject; });
         const job = createRunningJob({
             id: newJobId(reg),
             command: "sleep 30",
@@ -128,8 +115,8 @@ void describe("terminateJobSilently — native cancellation suppresses notificat
 
     void it("aborts execution, waits for exit, and sends nothing", async () => {
         const { reg, pi, messages } = harness();
-        let resolveExit!: (result: SpawnExit) => void;
-        const exit = new Promise<SpawnExit>((resolve) => { resolveExit = resolve; });
+        let resolveExit!: (result: JobOutcome) => void;
+        const exit = new Promise<JobOutcome>((resolve) => { resolveExit = resolve; });
         const abortController = new AbortController();
         const job = createRunningJob({
             id: newJobId(reg),
@@ -148,7 +135,7 @@ void describe("terminateJobSilently — native cancellation suppresses notificat
         assert.equal(job.notified, true, "latched before cancellation");
         assert.equal(abortController.signal.aborted, true, "Pi receives the abort");
         assert.equal(job.status, "running", "terminal state waits for actual exit");
-        resolveExit({ code: null, signal: "SIGKILL" });
+        resolveExit({ status: "killed", signal: "SIGKILL" });
         await killed;
         assert.equal(job.status, "killed");
         assert.equal(latchAttempts, 2, "stop latches before abort and again after terminal exit");
@@ -161,7 +148,7 @@ void describe("startBackgroundJob — exit → completeJob", () => {
     void it("turns a rejected host exit into a visible failed job", async () => {
         const { reg, pi, messages } = harness();
         let rejectExit!: (error: Error) => void;
-        const exit = new Promise<SpawnExit>((_resolve, reject) => { rejectExit = reject; });
+        const exit = new Promise<JobOutcome>((_resolve, reject) => { rejectExit = reject; });
         const job = createRunningJob({
             id: newJobId(reg),
             command: "sleep 30",
@@ -177,7 +164,7 @@ void describe("startBackgroundJob — exit → completeJob", () => {
         await done;
         await Promise.resolve();
         assert.equal(job.status, "failed");
-        assert.equal(job.exitCode, 1);
+        assert.equal(job.exitCode, undefined, "no invented exit code");
         assert.equal(job.logError, "process host disconnected");
         assert.equal(messages.length, 1);
         assert.match(String((messages[0] as { content?: string }).content), /process host disconnected/);
@@ -185,8 +172,8 @@ void describe("startBackgroundJob — exit → completeJob", () => {
 
     void it("a finishing job completes and notifies", async () => {
         const { reg, pi, messages } = harness();
-        let resolveExit!: (result: SpawnExit) => void;
-        const exit = new Promise<SpawnExit>((resolve) => { resolveExit = resolve; });
+        let resolveExit!: (result: JobOutcome) => void;
+        const exit = new Promise<JobOutcome>((resolve) => { resolveExit = resolve; });
         const job = createRunningJob({
             id: newJobId(reg),
             command: "exit 0",
@@ -198,7 +185,7 @@ void describe("startBackgroundJob — exit → completeJob", () => {
         add(reg, job);
         startBackgroundJob({ reg, pi: pi as never, ctx: uiCtx, job });
 
-        resolveExit({ code: 0, signal: null });
+        resolveExit({ status: "completed", code: 0 });
         await job.exit;
         await Promise.resolve();
         assert.equal(job.status, "completed");
