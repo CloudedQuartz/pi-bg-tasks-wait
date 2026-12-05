@@ -630,6 +630,41 @@ void describe("subagent task handoff", () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    void it("adopts child work when the child never shuts down", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-release-"));
+        const parentFile = join(dir, "parent.jsonl");
+        const childFile = join(dir, "child.jsonl");
+        const parentId = `release-parent-${process.pid}-${Date.now()}`;
+        const childId = `${parentId}-child`;
+        writeFileSync(parentFile, `${JSON.stringify({ type: "session", version: 3, id: parentId, timestamp: new Date().toISOString(), cwd: process.cwd() })}\n`);
+        writeFileSync(childFile, `${JSON.stringify({ type: "session", version: 3, id: childId, parentSession: parentId, timestamp: new Date().toISOString(), cwd: process.cwd() })}\n`);
+        const parent = await startSession({ sessionId: parentId, sessionFile: parentFile });
+        const child = startExtension({ sessionId: childId, sessionFile: childFile });
+        const parentCtx = { ...uiCtx, sessionManager: parent.sessionManager };
+        const childCtx = { ...uiCtx, sessionManager: child.sessionManager };
+        try {
+            parent.events.emit("subagents:child:session-created", { sessionId: childId, parentSessionId: parentId });
+            await child.handlers.get("session_start")!({}, {});
+            const childTaskId = await startBackground(child, "sleep 5; echo child-released", childCtx);
+
+            // Real in-process subagents never emit session_shutdown: the parent
+            // releases the child on disposal instead.
+            parent.events.emit("subagents:child:disposed", { sessionId: childId });
+
+            const deadline = Date.now() + 3_000;
+            let listed = "";
+            while (Date.now() < deadline) {
+                listed = (await parent.tools.get("bg_list")!.execute("tc-release", {}, undefined, undefined, parentCtx)).content[0].text;
+                if (listed.includes(childTaskId)) break;
+                await sleep(20);
+            }
+            assert.ok(listed.includes(childTaskId), "parent adopts child work after disposal");
+        } finally {
+            await parent.handlers.get("session_shutdown")!({ reason: "quit" }, {}).catch(() => {});
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 after(() => {

@@ -68,6 +68,12 @@ export class BgHostSession {
         await this.restore(ctx);
     }
 
+    /** Take over a disposed child session's promoted tasks and stop its leftover work. */
+    async releaseChild(sessionId: string): Promise<void> {
+        if (!this.client) return;
+        await this.client.releaseSession(sessionId, this.ownerSessionId);
+    }
+
     async refresh(ctx: SessionContextLike, options: { notifyTerminal?: boolean } = {}): Promise<void> {
         if (!this.client) return;
         if (this.refreshing) return this.refreshing;

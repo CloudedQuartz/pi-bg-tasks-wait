@@ -2,7 +2,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 
 export type HostTaskStatus = "running" | "completed" | "failed" | "killed";
 
-export const HOST_PROTOCOL_VERSION = 1;
+export const HOST_PROTOCOL_VERSION = 2;
 
 export interface NativeSessionContext {
     sessionId: string;
@@ -58,17 +58,18 @@ export interface HostUpdate {
 }
 
 export type ClientMessage =
-    | { type: "hello"; ownerPid: number; ownerSessionId?: string; protocolVersion?: number }
+    | { type: "hello"; ownerPid: number; ownerSessionId?: string; protocolVersion: number }
     | { type: "start"; requestId: string; task: StartTaskRequest }
     | { type: "attach"; requestId: string; taskId: string }
     | { type: "promote"; requestId: string; taskId: string }
     | { type: "stop"; requestId: string; taskId: string; reason?: string }
     | { type: "announce"; requestId: string; taskId: string }
     | { type: "detach"; requestId: string; ownerSessionId?: string; adoptToSessionId?: string }
+    | { type: "release"; requestId: string; ownerSessionId: string; adoptToSessionId?: string }
     | { type: "shutdown"; requestId: string; keepPromoted: boolean; adoptToSessionId?: string; ownerSessionId?: string };
 
 export type HostMessage =
-    | { type: "ready"; hostId: string; pid: number; protocolVersion?: number }
+    | { type: "ready"; hostId: string; pid: number; protocolVersion: number }
     | { type: "started"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "attached"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "update"; taskId: string; update: HostUpdate }
@@ -77,6 +78,7 @@ export type HostMessage =
     | { type: "stopped"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "announced"; requestId: string; snapshot: HostTaskSnapshot }
     | { type: "detached"; requestId: string }
+    | { type: "released"; requestId: string }
     | { type: "shutdown-complete"; requestId: string }
     | { type: "error"; requestId?: string; message: string };
 

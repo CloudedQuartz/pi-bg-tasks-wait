@@ -39,7 +39,14 @@ export default function (pi: ExtensionAPI): void {
     const unsubscribeSubagentDisposed = pi.events?.on("subagents:child:disposed", (data) => {
         const event = data as { sessionId?: unknown };
         if (typeof event.sessionId !== "string" || !sessionContext) return;
-        void host.refresh(sessionContext).catch((error) =>
+        const ctx = sessionContext;
+        const childSessionId = event.sessionId;
+        // Child sessions do not emit session_shutdown, so the parent releases the
+        // child's work here: promoted tasks transfer, unpromoted ones stop.
+        void (async () => {
+            await host.releaseChild(childSessionId);
+            await host.refresh(ctx);
+        })().catch((error) =>
             console.error("[bg-tasks] subagent task adoption failed:", error)
         );
     });

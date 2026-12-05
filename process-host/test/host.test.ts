@@ -476,6 +476,22 @@ void describe("native process host", () => {
         assert.match(resultText(completion.result), /crash-adopted/);
     });
 
+    void it("releases another session's work without dropping the caller", async () => {
+        const key = await testKey("release");
+        const parent = makeClient(key, "parent-owner");
+        const child = makeClient(key, "child-owner");
+        const kept = await child.start(request("sleep 30", { promoted: true, ownerSessionId: "child-owner" }));
+        const dropped = await child.start(request("sleep 30", { promoted: false, ownerSessionId: "child-owner" }));
+
+        await parent.releaseSession("child-owner", "parent-owner");
+
+        assert.equal((await parent.readSnapshot(kept.id))?.ownerSessionId, "parent-owner", "promoted work transfers");
+        assert.equal((await dropped.done).status, "killed", "unpromoted work stops");
+        const after = await parent.start(request("echo parent-alive"));
+        assert.equal((await after.done).status, "completed", "caller stays connected");
+        await kept.stop();
+    });
+
     void it("maps clone sessions to the root host key", async () => {
         const dir = mkdtempSync(join(tmpdir(), "bg-host-lineage-"));
         const parent = join(dir, "parent.jsonl");

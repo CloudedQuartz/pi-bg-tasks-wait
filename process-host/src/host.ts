@@ -148,6 +148,25 @@ async function main(): Promise<void> {
         }
     };
 
+    /** Release another session's work: adopt its promoted tasks, stop the rest, drop its connection. */
+    const release = async (
+        socket: Socket,
+        requestId: string,
+        ownerSessionId: string,
+        adoptToSessionId?: string,
+    ): Promise<void> => {
+        const owned = [...tasks.values()].filter((task) => task.ownerSessionId === ownerSessionId);
+        const stopping = owned.filter((task) => isActive(task.status) && !task.promoted);
+        if (adoptToSessionId !== undefined) await adoptPromoted(owned, adoptToSessionId);
+        await stopAndWait(stopping);
+        for (const [peer, client] of clients) {
+            if (client.ownerSessionId !== ownerSessionId) continue;
+            clients.delete(peer);
+            peer.end();
+        }
+        send(socket, { type: "released", requestId });
+    };
+
     const stopUnpromoted = (sessionId?: string): void => {
         for (const task of tasks.values()) {
             if (!isActive(task.status) || task.promoted) continue;
@@ -405,6 +424,10 @@ async function main(): Promise<void> {
                         break;
                     case "detach":
                         void detach(socket, message.requestId, message.ownerSessionId, message.adoptToSessionId)
+                            .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
+                        break;
+                    case "release":
+                        void release(socket, message.requestId, message.ownerSessionId, message.adoptToSessionId)
                             .catch((error) => send(socket, { type: "error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) }));
                         break;
                     case "shutdown":

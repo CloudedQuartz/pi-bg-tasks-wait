@@ -364,6 +364,11 @@ export class ProcessHostClient {
             )));
     }
 
+    /** Release another session's tasks (adopt promoted ones) without disconnecting this client. */
+    async releaseSession(ownerSessionId: string, adoptToSessionId: string): Promise<void> {
+        await this.rpc("release", "released", { ownerSessionId, adoptToSessionId });
+    }
+
     async shutdown(keepPromoted = true, adoptToSessionId?: string): Promise<void> {
         if (!this.socket || this.socket.destroyed) return;
         try {
