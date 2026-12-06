@@ -38,6 +38,10 @@ in_container() {
         sh -lc "ln -sf $cli /usr/local/bin/pi && $1"
 }
 
+typecheck_once() {
+    in_container "tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext --target es2023 --lib es2024 --strict --skipLibCheck --types node --typeRoots /usr/local/lib/node_modules/@types process-host/src/*.ts process-host/test/*.ts process-host/test/support/*.ts extensions/bg-tasks/*.ts extensions/bg-tasks/test/*.ts"
+}
+
 probe() {
     limit=${PROBE_TIMEOUT:-420}
     if [ "$1" = handoff ]; then
@@ -54,9 +58,7 @@ probe() {
 }
 
 case "$mode" in
-    typecheck)
-        in_container "tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext --target es2023 --lib es2024 --strict --skipLibCheck --types node --typeRoots /usr/local/lib/node_modules/@types process-host/src/*.ts process-host/test/*.ts process-host/test/support/*.ts extensions/bg-tasks/*.ts extensions/bg-tasks/test/*.ts"
-        ;;
+    typecheck) typecheck_once ;;
     tests) in_container "npm test" ;;
     smoke|soak|handoff|stress|foreground) probe "$mode" ;;
     reload|endurance|faults|stall|charset|race) probe "$mode" ;;
@@ -73,7 +75,7 @@ case "$mode" in
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
-        in_container \"tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext --target es2023 --lib es2024 --strict --skipLibCheck --types node --typeRoots /usr/local/lib/node_modules/@types process-host/src/*.ts process-host/test/*.ts process-host/test/support/*.ts extensions/bg-tasks/*.ts extensions/bg-tasks/test/*.ts\" && echo \"=== typecheck: ok\" || { echo \"=== typecheck: FAILED\" >&2; exit 1; }
+        typecheck_once && echo "=== typecheck: ok" || { echo "=== typecheck: FAILED" >&2; exit 1; }
         missing=""
         for p in ${ALL_GATES:-smoke foreground soak stress reload diskfull faults stall charset race duo endurance handoff}; do
             out=$(probe "$p" 2>&1)
@@ -91,7 +93,7 @@ case "$mode" in
         fi
         ;;
     *)
-        echo "usage: $0 [typecheck|tests|smoke|foreground|smoke|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
+        echo "usage: $0 [typecheck|tests|smoke|foreground|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
