@@ -477,6 +477,39 @@ void describe("steer auto-background", () => {
 });
 
 void describe("session_shutdown", () => {
+    void it("completes a task that outlives the session that started it", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-reload-finish-"));
+        const sessionFile = join(dir, "session.jsonl");
+        const sessionId = `reload-finish-${process.pid}-${Date.now()}`;
+        writeFileSync(sessionFile, `${JSON.stringify({
+            type: "session",
+            version: 3,
+            id: sessionId,
+            timestamp: new Date().toISOString(),
+            cwd: process.cwd(),
+        })}\n`);
+        try {
+            const h = await startSession({ sessionId, sessionFile });
+            const id = await startBackground(h, "sleep 1; echo completed-after-reload");
+            await h.handlers.get("session_shutdown")!({ reason: "reload" }, {});
+            assert.equal(
+                h.messages.filter((m) => m.customType === TASK_NOTIFICATION).length,
+                0,
+                "the old session stays silent"
+            );
+
+            const replacement = await startSession({ sessionId, sessionFile });
+            await waitForMessages(replacement);
+            const notifications = replacement.messages.filter((m) => m.customType === TASK_NOTIFICATION);
+            assert.equal(notifications.length, 1, "the replacement session announces it once");
+            assert.ok(notifications[0].content.includes(id));
+            assert.ok(notifications[0].content.includes("completed-after-reload"));
+            await replacement.handlers.get("session_shutdown")!({ reason: "quit" }, {});
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     void it("preserves promoted tasks across reload and reattaches them", async () => {
         const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-reload-"));
         const sessionFile = join(dir, "session.jsonl");

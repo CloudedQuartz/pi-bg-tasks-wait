@@ -85,7 +85,11 @@ export class BgHostSession {
     }
 
     async shutdown(): Promise<void> {
+        // Detach, then drop them: a later session rebuilds handles from disk.
+        // Keeping a detached job would make restore() skip it (findJob hits) and
+        // its exit handler ignore the completion forever.
         for (const job of this.reg.jobs.values()) job.detached = true;
+        this.reg.jobs.clear();
         const client = this.client;
         const identity = this.identity;
         this.client = undefined;
