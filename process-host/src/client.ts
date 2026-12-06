@@ -128,7 +128,6 @@ function completionFromSnapshot(snapshot: HostTaskSnapshot): HostCompletion {
  * that wait on real work (start, stop, shutdown, detach, release) keep the long one.
  */
 const RPC_TIMEOUT_MS: Record<RpcMessage["type"], number> = {
-    hello: 30_000,
     start: 30_000,
     attach: 5_000,
     promote: 5_000,
@@ -284,7 +283,7 @@ export class ProcessHostClient {
                 console.error(`[bg-tasks] attach deferred for ${taskId}: ${message}`);
                 return;
             }
-            waiter.reject(error);
+            waiter.reject(error instanceof Error ? error : new Error(String(error)));
         });
         return completion.promise;
     }
