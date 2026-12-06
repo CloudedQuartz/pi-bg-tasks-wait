@@ -56,7 +56,7 @@ probe() {
 case "$mode" in
     tests) in_container "npm test" ;;
     smoke|soak|handoff|stress) probe "$mode" ;;
-    reload|endurance|faults|stall) probe "$mode" ;;
+    reload|endurance|faults|stall|charset|race) probe "$mode" ;;
     duo)
         settings=$(printf '{"extensions":["/probes/duo.ts"]}')
         in_container "printf '%s' '$settings' > /agent/settings.json
@@ -70,13 +70,13 @@ case "$mode" in
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
-        for p in smoke soak stress reload diskfull faults stall duo endurance handoff; do
+        for p in smoke soak stress reload diskfull faults stall charset race duo endurance handoff; do
             echo "=== $p ==="
             probe "$p"
         done
         ;;
     *)
-        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|faults|stall|duo|endurance|handoff|all]" >&2
+        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
