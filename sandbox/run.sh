@@ -58,7 +58,7 @@ case "$mode" in
         in_container "tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext --target es2023 --lib es2024 --strict --skipLibCheck --types node --typeRoots /usr/local/lib/node_modules/@types process-host/src/*.ts process-host/test/*.ts process-host/test/support/*.ts extensions/bg-tasks/*.ts extensions/bg-tasks/test/*.ts"
         ;;
     tests) in_container "npm test" ;;
-    smoke|soak|handoff|stress) probe "$mode" ;;
+    smoke|soak|handoff|stress|foreground) probe "$mode" ;;
     reload|endurance|faults|stall|charset|race) probe "$mode" ;;
     duo)
         settings=$(printf '{"extensions":["/probes/duo.ts"]}')
@@ -75,7 +75,7 @@ case "$mode" in
         in_container "npm test"
         in_container \"tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext --target es2023 --lib es2024 --strict --skipLibCheck --types node --typeRoots /usr/local/lib/node_modules/@types process-host/src/*.ts process-host/test/*.ts process-host/test/support/*.ts extensions/bg-tasks/*.ts extensions/bg-tasks/test/*.ts\" && echo \"=== typecheck: ok\" || { echo \"=== typecheck: FAILED\" >&2; exit 1; }
         missing=""
-        for p in ${ALL_GATES:-smoke soak stress reload diskfull faults stall charset race duo endurance handoff}; do
+        for p in ${ALL_GATES:-smoke foreground soak stress reload diskfull faults stall charset race duo endurance handoff}; do
             out=$(probe "$p" 2>&1)
             if printf '%s' "$out" | grep -q '"event":"done"'; then
                 echo "=== $p: ok"
@@ -91,7 +91,7 @@ case "$mode" in
         fi
         ;;
     *)
-        echo "usage: $0 [typecheck|tests|smoke|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
+        echo "usage: $0 [typecheck|tests|smoke|foreground|smoke|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
