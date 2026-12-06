@@ -35,3 +35,16 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 | `stress` | 16-slot cap enforced with a clear refusal; 16/16 stops terminal; 12 churn cycles unique; injected task-dir fault surfaces an error; recovery afterwards |
 | `endurance` | continuous batches for `ENDURANCE_MS`: every task announced exactly once, one host, no zombies, RSS bounded |
 | `handoff` | real child starts a promoted task; at retention disposal the parent sees it under `Restored` |
+
+## Last full sweep (2026-12-06, container)
+
+`run.sh all` — every gate in sequence:
+
+- suite: 114/114
+- smoke: 5 tools, background task, notification, list, wait
+- soak: 12 concurrent, 0 duplicate / 0 missed, SIGKILLed host reported failed, recovery
+- stress: cap 16/16, refusal message, 16/16 stops terminal, 12 churn cycles, injected fault surfaced, recovery
+- reload: task visible after each of 3 shutdown/start cycles
+- diskfull: status preserved with a log error surfaced; later start fails cleanly with ENOSPC
+- endurance: 1236 tasks, 0 duplicate / 0 missed, one host, no zombies, RSS bounded
+- handoff: real child task adopted by the parent at retention disposal
