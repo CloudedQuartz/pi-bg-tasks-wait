@@ -34,6 +34,7 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 
 | gate | assertions |
 |---|---|
+| `typecheck` | strict `tsc --noEmit` over the whole source tree; fails the sweep if it regresses |
 | `tests` | 113 unit/integration tests, including host lifecycle, adoption, and notifications |
 | `smoke` | five tools register; a background task runs; its notification arrives; `bg_list`/`bg_wait` answer |
 | `soak` | 12 concurrent tasks, no duplicate or missed notification; SIGKILLed host reported as failed; fresh host recovers |
