@@ -1,0 +1,184 @@
+
+> pi-bg-tasks-wait@0.1.0 test
+> node --experimental-strip-types --test --test-concurrency=1 'extensions/bg-tasks/test/*.test.ts' 'process-host/test/*.test.ts'
+
+▶ session host lifecycle
+  ✔ adopts persisted child tasks when no host socket remains (1000.287497ms)
+  ✔ restores tasks adopted by the fork's session without changing their owner (1122.510833ms)
+  ✔ announces a terminal task on a later notifying refresh (1161.334087ms)
+  ✔ rescans for a notifying refresh that arrives after an earlier scan listed tasks (1032.75199ms)
+  ✔ does not restore jobs or announce through a session shut down during a scan (961.611804ms)
+  ✔ does not record host protocol mismatch as a task failure (941.019162ms)
+  ✔ uses a stable in-memory key and reuses the live host (1007.679622ms)
+✔ session host lifecycle (7230.023957ms)
+▶ registration surface
+  ✔ registers the bash override, four task tools, shortcut, commands, renderer (4.1144ms)
+✔ registration surface (5.919212ms)
+▶ bash run_in_background → completion notification
+  ✔ reports host loss as a failed task instead of hanging (1177.600015ms)
+  ✔ starts a job, and its exit delivers a <task-notification> (1119.573539ms)
+✔ bash run_in_background → completion notification (2297.667962ms)
+▶ bg_wait
+  ✔ waits indefinitely, returns output, and suppresses the duplicate notification (1697.452416ms)
+  ✔ returns immediately for an already-finished task (1044.923016ms)
+  ✔ times out without killing the task and leaves its notification armed (1365.301018ms)
+  ✔ abort detaches without killing the task and re-arms notification (1314.738476ms)
+  ✔ a steering message cancels bg_wait without killing the task (1465.116361ms)
+  ✔ Ctrl+Shift+B cancels bg_wait without killing the task (1561.558924ms)
+  ✔ supports concurrent waiters without duplicate notifications (1460.643764ms)
+  ✔ rejects unknown task ids (7.564816ms)
+✔ bg_wait (9919.364727ms)
+▶ foreground bash
+  ✔ quick commands return output inline within the 2s window (1049.56106ms)
+  ✔ a failing quick command returns Pi's native error result (1047.701357ms)
+  ✔ exposes Pi session metadata to foreground commands (1105.479281ms)
+  ✔ uses Pi's bounded preview and preserves full output without killing the task (1058.964811ms)
+  ✔ auto-backgrounds when the foreground timeout elapses (1323.796359ms)
+  ✔ Ctrl+Shift+B backgrounds a running foreground command (2529.102307ms)
+✔ foreground bash (8117.577008ms)
+▶ steer auto-background
+  ✔ a steering message backgrounds a running foreground command (2523.907559ms)
+  ✔ a followUp message does NOT background a foreground command (5049.017274ms)
+✔ steer auto-background (7573.32356ms)
+▶ session_shutdown
+  ✔ preserves promoted tasks across reload and reattaches them (1201.843903ms)
+✔ session_shutdown (1202.241522ms)
+▶ clone handoff
+  ✔ reattaches through clone lineage and announces completion exactly once (1743.98053ms)
+✔ clone handoff (1744.175698ms)
+▶ subagent task handoff
+  ✔ isolates child tasks and adopts them to the parent on disposal (2976.275037ms)
+  ✔ adopts child work when the child never shuts down (3009.620264ms)
+✔ subagent task handoff (5986.192404ms)
+▶ markTerminal
+  ✔ is idempotent and resolves the done promise once (1.211501ms)
+✔ markTerminal (1.841092ms)
+▶ completeJob
+  ✔ sends exactly one notification even when called twice (4.990204ms)
+  ✔ a pre-latched (killed/read) job exits silently (0.333669ms)
+✔ completeJob (5.917396ms)
+✔ lets bg_wait claim completion in the same turn as refresh (2.265436ms)
+▶ terminateJobSilently — native cancellation suppresses notification
+  ✔ handles a rejected stop without an unhandled rejection (1.78435ms)
+  ✔ aborts execution, waits for exit, and sends nothing (0.76685ms)
+✔ terminateJobSilently — native cancellation suppresses notification (2.959605ms)
+▶ startBackgroundJob — exit → completeJob
+  ✔ turns a rejected host exit into a visible failed job (0.39178ms)
+  ✔ a finishing job completes and notifies (0.259028ms)
+✔ startBackgroundJob — exit → completeJob (0.825736ms)
+▶ escapeXml
+  ✔ escapes &, < and > only (0.707067ms)
+✔ escapeXml (1.940496ms)
+▶ buildTaskNotification
+  ✔ carries task_id / status / command / exit_code / output_file / summary (1.217588ms)
+  ✔ omits exit_code when undefined and escapes element text (0.342502ms)
+  ✔ includes a stripped tail preview when the log has content (0.979287ms)
+  ✔ collapses multi-line commands to one line (0.282569ms)
+✔ buildTaskNotification (3.148774ms)
+▶ completionSummary
+  ✔ completed / failed / killed (0.338188ms)
+  ✔ uses the job name when set, and truncates long commands (0.202479ms)
+  ✔ includes a stop reason when present (0.180018ms)
+✔ completionSummary (1.001357ms)
+▶ sendTaskNotification — exactly-once
+  ✔ sends with steer delivery + triggerTurn and evicts the job (1.88577ms)
+  ✔ an actively waited job is not notified or evicted (0.763497ms)
+  ✔ latches: a second send is a no-op (0.270657ms)
+  ✔ a pre-latched job is skipped and not evicted (0.170672ms)
+  ✔ does not send when another process already claimed the latch (0.140123ms)
+  ✔ a failed send does not retry and does not evict (exactly-once) (0.210504ms)
+✔ sendTaskNotification — exactly-once (3.821698ms)
+▶ newJobId
+  ✔ is `bash-` plus 8 base36 chars (2.569232ms)
+  ✔ regenerates on collision with the live registry (1.258607ms)
+✔ newJobId (5.824139ms)
+▶ atConcurrencyLimit
+  ✔ trips at 16 running jobs, ignoring terminal ones (3.99061ms)
+✔ atConcurrencyLimit (4.167324ms)
+▶ forget + recentTerminal ring
+  ✔ evicts to the ring, capped at RECENT_TERMINAL_KEEP, findJob falls back (0.600785ms)
+  ✔ counts killed jobs as failed (0.162577ms)
+✔ forget + recentTerminal ring (1.081462ms)
+▶ sweepNotifiedTerminal
+  ✔ evicts only terminal+notified jobs (0.254529ms)
+✔ sweepNotifiedTerminal (0.364944ms)
+▶ createRunningJob
+  ✔ defaults to running + backgrounded (0.392104ms)
+✔ createRunningJob (0.762118ms)
+▶ task notification renderer
+  ✔ truncates messages to the current terminal width (2.96801ms)
+✔ task notification renderer (3.909396ms)
+▶ renderStatusPill
+  ✔ shows only the running count for backgrounded jobs (0.482784ms)
+  ✔ does not count foreground jobs (0.135714ms)
+  ✔ distinguishes running / completed / failed segments (0.27893ms)
+  ✔ groups killed with failed under ✗ (0.133981ms)
+  ✔ lists restored outcomes separately without inflating counters (0.415271ms)
+  ✔ clears the pill when there is nothing to report (0.138419ms)
+  ✔ a terminal job still in the live map is not counted as running (0.190851ms)
+✔ renderStatusPill (2.268091ms)
+▶ parseShellWords
+  ✔ splits bare words (1.917034ms)
+  ✔ handles single-quoted and empty args (0.459681ms)
+  ✔ unescapes the '"'"' quote sequence (0.414617ms)
+  ✔ rejects double quotes (never emitted by quote()) (0.132277ms)
+  ✔ rejects unbalanced quotes (0.075092ms)
+  ✔ rejects consecutive spaces (0.149536ms)
+✔ parseShellWords (4.728638ms)
+▶ unwrapSandboxCommand
+  ✔ returns plain commands unchanged (3.074782ms)
+  ✔ returns env-prefixed non-sandbox commands unchanged (0.141845ms)
+  ✔ recovers a simple command (0.555866ms)
+  ✔ recovers commands with single quotes (0.291597ms)
+  ✔ recovers commands containing ' -c ' (0.068943ms)
+  ✔ recovers multiline commands (0.045355ms)
+  ✔ recovers commands with shell metacharacters (0.07607ms)
+  ✔ recovers commands with double quotes (0.584541ms)
+  ✔ recovers an empty command (0.221852ms)
+  ✔ recovers commands with trailing spaces and tabs (0.069913ms)
+  ✔ handles a profile containing spaces and quotes (0.246551ms)
+  ✔ degrades to identity on truncated/garbage wrapped input (0.378703ms)
+  ✔ roundtrips a battery of nasty originals (0.177113ms)
+✔ unwrapSandboxCommand (6.622769ms)
+✔ holds concurrent RPCs until the ready handshake (54.446881ms)
+✔ reports a typed protocol mismatch without spawning a replacement (4.44258ms)
+✔ does not send a queued start when shutdown begins during the handshake (2.855937ms)
+▶ native process host
+  ✔ surfaces tee-log failures without changing command status (19.100617ms)
+  ✔ matches Pi's native result for stdout, stderr, and nonzero exit (1135.384275ms)
+  ✔ streams native updates and preserves PI_* session metadata (947.551856ms)
+  ✔ runs concurrent commands through one reusable host (1226.497852ms)
+  ✔ promotes without restarting and reattaches from a replacement client (1714.434543ms)
+  ✔ resumes a terminal task from disk without starting a host (1117.538481ms)
+  ✔ aborts an unpromoted foreground task when its client exits (1093.648195ms)
+  ✔ scopes shutdown to the requesting session (1096.204074ms)
+  ✔ stops the native process tree, not only the shell (1140.015885ms)
+  ✔ persists the announcement latch for reconnect (1052.764196ms)
+  ✔ rejects waiters when the host process is lost (1239.284857ms)
+  ✔ keeps one live host owner for a shared key (2070.164366ms)
+  ✔ rejects malformed starts without killing the host (1104.20462ms)
+  ✔ settles completion when metadata writes fail (1161.935141ms)
+  ✔ settles a late waiter from the host when terminal metadata could not be saved (11100.934886ms)
+  ✔ keeps the host alive until terminal metadata is written (1772.098322ms)
+  ✔ survives a real client process exit and reconnects (1703.633049ms)
+  ✔ keeps tmux sessions usable after the launching command exits (1080.266497ms)
+  ✔ maps subagent sessions to the root host before their header exists (5.739223ms)
+  ✔ scopes child detach and adopts promoted tasks to the parent (1424.863643ms)
+  ✔ adopts promoted child tasks when the child socket disappears (1299.423023ms)
+  ✔ releases another session's work without dropping the caller (1082.592637ms)
+  ✔ maps clone sessions to the root host key (8.946203ms)
+  ✔ boots from an install without node_modules (1099.811625ms)
+✔ native process host (36701.047651ms)
+ℹ tests 113
+ℹ suites 27
+ℹ pass 113
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 111281.444246
+npm notice
+npm notice New major version of npm available! 11.21.3 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice

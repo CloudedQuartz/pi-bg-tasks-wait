@@ -365,23 +365,29 @@ void describe("native process host", () => {
         assert.equal((await valid.done).status, "completed");
     });
 
-    void it("settles a late waiter from the host when terminal metadata could not be saved", async () => {
+    void it("settles a late waiter from the host when terminal metadata could not be saved", { timeout: 20_000 }, async () => {
         const key = await testKey("late-wait-metadata-failure");
         const first = makeClient(key);
         const task = request("sleep 30");
         const handle = await first.start(task);
         const done = handle.done;
         const lock = `${taskPaths(key, task.id).metaPath}.lock`;
-        mkdirSync(lock);
+        // Hold the metadata lock the way another live process would: the terminal
+        // write cannot complete, so disk keeps the last saved (running) record.
+        writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "test-holder" }), { flag: "wx" });
         try {
-            await assert.rejects(handle.stop(), /EISDIR/);
+            await assert.rejects(handle.stop(), /Timed out locking task metadata/);
             assert.equal((await done).status, "killed");
-            const late = makeClient(key);
-            assert.equal((await late.readSnapshot(task.id))?.status, "running", "disk still has the last saved state");
-            assert.equal((await late.wait(task.id, AbortSignal.timeout(1_000))).status, "killed");
         } finally {
-            rmSync(lock, { recursive: true, force: true });
+            rmSync(lock, { force: true });
         }
+        const late = makeClient(key);
+        assert.equal((await late.readSnapshot(task.id))?.status, "running", "disk still has the last saved state");
+        assert.equal(
+            (await late.wait(task.id, AbortSignal.timeout(2_000))).status,
+            "killed",
+            "a late waiter settles from the host, not only from disk",
+        );
     });
 
     void it("keeps the host alive until terminal metadata is written", { timeout: 15_000 }, async () => {
