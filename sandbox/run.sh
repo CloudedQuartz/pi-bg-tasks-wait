@@ -32,11 +32,14 @@ in_container() {
         -v "$repo/sandbox/probes:/probes:ro" \
         -v "$agent:/agent" \
         -v "$PI_GLOBAL:$PI_GLOBAL:ro" \
+        -e ENDURANCE_MS \
+        -e PROBE_TIMEOUT \
         -w /work pi-bg-sandbox:test \
         sh -lc "ln -sf $cli /usr/local/bin/pi && $1"
 }
 
 probe() {
+    limit=${PROBE_TIMEOUT:-420}
     if [ "$1" = handoff ]; then
         # The handoff probe drives the real subagent runtime, which must be loaded.
         settings=$(printf '{"extensions":["/probes/handoff.ts"],"packages":["npm:@gotgenes/pi-subagents"]}')
@@ -45,25 +48,25 @@ probe() {
     fi
     in_container "printf '%s' '$settings' > /agent/settings.json
         rm -f /tmp/probe.jsonl
-        ( sleep 430 | timeout 420 pi --mode rpc --session /tmp/s.jsonl --agent-dir /agent --model live-fixture/local --offline --no-mcp --no-context-files > /tmp/pi.log 2>&1 ) &
-        for i in \$(seq 1 410); do grep -q '\"event\":\"done\"' /tmp/probe.jsonl 2>/dev/null && break; sleep 1; done
+        ( sleep $((limit + 10)) | timeout $limit pi --mode rpc --session /tmp/s.jsonl --agent-dir /agent --model live-fixture/local --offline --no-mcp --no-context-files > /tmp/pi.log 2>&1 ) &
+        for i in \$(seq 1 $((limit + 20))); do grep -q '\"event\":\"done\"' /tmp/probe.jsonl 2>/dev/null && break; sleep 1; done
         cat /tmp/probe.jsonl 2>/dev/null || tail -5 /tmp/pi.log"
 }
 
 case "$mode" in
     tests) in_container "npm test" ;;
     smoke|soak|handoff|stress) probe "$mode" ;;
-    reload) probe "$mode" ;;
+    reload|endurance) probe "$mode" ;;
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
-        for p in smoke soak stress reload diskfull handoff; do
+        for p in smoke soak stress reload diskfull endurance handoff; do
             echo "=== $p ==="
             probe "$p"
         done
         ;;
     *)
-        echo "usage: $0 [tests|smoke|soak|stress|handoff|all]" >&2
+        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
