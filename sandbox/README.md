@@ -36,7 +36,7 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 | `soak` | 12 concurrent tasks, no duplicate or missed notification; SIGKILLed host reported as failed; fresh host recovers |
 | `stress` | 16-slot cap enforced with a clear refusal; 16/16 stops terminal; 12 churn cycles unique; injected task-dir fault surfaces an error; recovery afterwards |
 | `faults` | an 18 MB command completes with 33 KB bounded tails; a corrupt `meta.json` no longer breaks listing or new work |
-| `stall` | a SIGSTOPped host leaves disk-backed listing fast (`~3 ms`) and makes an RPC fail at the 30 s bound instead of hanging |
+| `stall` | a SIGSTOPped host leaves disk-backed listing fast (`~3 ms`); `attach`/`promote`/`announce` fail at a 5 s bound, `stop` returns within 30 s and still kills the task, and no false `failed` is recorded |
 | `endurance` | continuous batches for `ENDURANCE_MS`: every task announced exactly once, one host, no zombies, RSS bounded |
 | `handoff` | real child starts a promoted task; at retention disposal the parent sees it under `Restored` |
 

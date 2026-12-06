@@ -122,6 +122,23 @@ function completionFromSnapshot(snapshot: HostTaskSnapshot): HostCompletion {
     };
 }
 
+/**
+ * How long to wait for each request. In-memory replies (attach/promote/announce)
+ * get a short bound so a wedged host cannot freeze a tool call for 30 s; calls
+ * that wait on real work (start, stop, shutdown, detach, release) keep the long one.
+ */
+const RPC_TIMEOUT_MS: Record<RpcMessage["type"], number> = {
+    hello: 30_000,
+    start: 30_000,
+    attach: 5_000,
+    promote: 5_000,
+    announce: 5_000,
+    stop: 30_000,
+    detach: 30_000,
+    release: 30_000,
+    shutdown: 30_000,
+};
+
 export class ProcessHostClient {
     private socket?: ReturnType<typeof createConnection>;
     private connecting?: Promise<void>;
@@ -259,7 +276,16 @@ export class ProcessHostClient {
         checkDisk();
         void this.attach(taskId).then((attached) => {
             if (attached.status !== "running") waiter.resolve(completionFromSnapshot(attached));
-        }).catch(waiter.reject);
+        }).catch((error: unknown) => {
+            // A request timeout means the host is busy or wedged, not that the
+            // task died: keep waiting, the disk poller still settles it.
+            const message = error instanceof Error ? error.message : String(error);
+            if (/timed out/i.test(message)) {
+                console.error(`[bg-tasks] attach deferred for ${taskId}: ${message}`);
+                return;
+            }
+            waiter.reject(error);
+        });
         return completion.promise;
     }
 
@@ -403,11 +429,12 @@ export class ProcessHostClient {
         if (type === "start" && this.closingSessions > 0) throw new Error("Process host session is closing");
         const socket = this.socket;
         if (!socket || socket.destroyed) throw new Error("Process host is not connected");
+        const timeoutMs = RPC_TIMEOUT_MS[type] ?? 30_000;
         const response = await new Promise<HostMessage>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.pending.delete(requestId);
                 reject(new Error(`Process host request timed out: ${type}`));
-            }, 30_000);
+            }, timeoutMs);
             this.pending.set(requestId, {
                 resolve(response) {
                     clearTimeout(timer);

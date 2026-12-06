@@ -155,6 +155,13 @@ export class BgHostSession {
             if (this.client !== client) return;
             if (error instanceof HostProtocolMismatchError) throw error;
             const message = error instanceof Error ? error.message : String(error);
+            // A timeout says "cannot confirm", not "the task died": leave the
+            // record alone so the next refresh reattaches instead of writing a
+            // false failure over a healthy, still-running task.
+            if (/timed out/i.test(message)) {
+                console.error(`[bg-tasks] could not reattach ${snapshot.id} yet: ${message}`);
+                return;
+            }
             await failTask(client.hostKey, snapshot.id, `Process host unavailable: ${message}`).catch((persistError) =>
                 console.error("[bg-tasks] failed-task persistence failed:", persistError)
             );

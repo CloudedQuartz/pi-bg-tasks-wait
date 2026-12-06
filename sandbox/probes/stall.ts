@@ -65,7 +65,7 @@ export default function (pi: ExtensionAPI) {
             report({ event: 'resumed', ms: Date.now() - resumed, listsTask: list.includes(id), stillRunning: /running/.test(list) });
 
             const stopped = text(await exec('bg_stop', { task_id: id, reason: 'stall probe' }));
-            report({ event: 'stopped', ok: /stopped/.test(stopped) || /terminated|killed/.test(stopped) });
+            report({ event: 'stopped', ok: /stopped/.test(stopped) || /terminated|killed/.test(stopped), text: stopped.replace(/\n+/g, ' | ').slice(0, 220) });
         } catch (error) {
             try { const pid = hostPid(); if (pid) process.kill(pid, 'SIGCONT'); } catch { /* ignore */ }
             report({ event: 'error', error: String(error).slice(0, 200) });

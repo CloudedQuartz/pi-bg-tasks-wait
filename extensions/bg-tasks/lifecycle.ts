@@ -162,7 +162,7 @@ export function ensureCompletionPromise(job: BgJob): Promise<void> {
     return deferred.promise;
 }
 
-export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: string): Promise<void> {
+export async function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: string): Promise<void> {
     markNotified(job);
     if (reason && !job.stopReason) job.stopReason = reason;
     job.abortController.abort();
@@ -177,5 +177,17 @@ export function terminateJobSilently(reg: BgRegistry, job: BgJob, reason?: strin
         console.error("[bg-tasks] task stop failed:", error);
         cleanup();
     });
-    return exit;
+    // Wait for the exit, but not forever: a wedged host must not block the tool.
+    // A genuine stop failure still rejects; only the hang resolves early.
+    const settled = await Promise.race([
+        exit.then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error })),
+        new Promise<{ ok: true }>((resolve) => {
+            const timer = setTimeout(() => {
+                console.error(`[bg-tasks] stop for ${job.id} did not finish within 30s; returning`);
+                resolve({ ok: true });
+            }, 30_000);
+            timer.unref();
+        }),
+    ]);
+    if (!settled.ok) throw settled.error;
 }
