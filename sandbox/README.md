@@ -58,3 +58,17 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 - diskfull: status preserved with a log error surfaced; later start fails cleanly with ENOSPC
 - endurance: 1236 tasks, 0 duplicate / 0 missed, one host, no zombies, RSS bounded
 - handoff: real child task adopted by the parent at retention disposal
+
+`run.sh all` marks each gate `ok` only when it reaches its own `done` event, and
+exits non-zero listing any gate that produced no result, so a misconfigured stage
+cannot look green.
+
+The `handoff` gate needs two things in the agent dir (`$STAGE/agent`):
+
+```bash
+mkdir -p "$STAGE/agent/npm/node_modules/@gotgenes"
+cp -a ~/.pi/agent/npm/node_modules/@gotgenes/pi-subagents "$STAGE/agent/npm/node_modules/@gotgenes/"
+printf '{"consumedSessionRetentionMinutes":1,"unconsumedSessionRetentionMinutes":1}\n' > "$STAGE/agent/subagents.json"
+```
+
+Without them it reports `NO RESULT` rather than passing silently.

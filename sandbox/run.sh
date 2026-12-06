@@ -70,10 +70,21 @@ case "$mode" in
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
-        for p in smoke soak stress reload diskfull faults stall charset race duo endurance handoff; do
-            echo "=== $p ==="
-            probe "$p"
+        missing=""
+        for p in ${ALL_GATES:-smoke soak stress reload diskfull faults stall charset race duo endurance handoff}; do
+            out=$(probe "$p" 2>&1)
+            if printf '%s' "$out" | grep -q '"event":"done"'; then
+                echo "=== $p: ok"
+            else
+                echo "=== $p: NO RESULT"
+                missing="$missing $p"
+            fi
+            printf '%s\n' "$out" | grep -E '^\{'
         done
+        if [ -n "$missing" ]; then
+            echo "gates that produced no result:$missing" >&2
+            exit 1
+        fi
         ;;
     *)
         echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
