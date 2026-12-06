@@ -52,16 +52,16 @@ probe() {
 
 case "$mode" in
     tests) in_container "npm test" ;;
-    smoke|soak|handoff) probe "$mode" ;;
+    smoke|soak|handoff|stress) probe "$mode" ;;
     all)
         in_container "npm test"
-        for p in smoke soak handoff; do
+        for p in smoke soak stress handoff; do
             echo "=== $p ==="
             probe "$p"
         done
         ;;
     *)
-        echo "usage: $0 [tests|smoke|soak|handoff|all]" >&2
+        echo "usage: $0 [tests|smoke|soak|stress|handoff|all]" >&2
         exit 2
         ;;
 esac
