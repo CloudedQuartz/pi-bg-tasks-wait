@@ -11,6 +11,7 @@ PI_GLOBAL=$(dirname "$(dirname "$(command -v pi)")")/lib/node_modules \
   ./sandbox/run.sh tests     # full suite
 PI_GLOBAL=... ./sandbox/run.sh smoke   # tools + completion notification
 PI_GLOBAL=... ./sandbox/run.sh foreground # inline foreground result, timeout behaviour
+PI_GLOBAL=... ./sandbox/run.sh tui      # real TUI session: interactive auto-background
 PI_GLOBAL=... ./sandbox/run.sh stale    # destructive cleanup: live hosts and fresh dirs survive
 PI_GLOBAL=... ./sandbox/run.sh soak    # concurrency, host crash, recovery
 PI_GLOBAL=... ./sandbox/run.sh stress  # 16-slot cap, churn, filesystem fault
@@ -38,6 +39,7 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 |---|---|
 | `typecheck` | strict `tsc --noEmit` over the whole source tree; fails the sweep if it regresses |
 | `tests` | 113 unit/integration tests, including host lifecycle, adoption, and notifications |
+| `tui` | a real TUI session inside the container's own tmux, where the auto-background timer exists: a command past its timeout backgrounds with an id and message |
 | `stale` | session-start cleanup removes a dead-and-old host directory, and leaves a live host (with its task metadata) and a dead-but-fresh one alone |
 | `foreground` | a quick command returns inline with no ghost id; a command past its timeout either backgrounds with a message or completes inline, never silently |
 | `smoke` | five tools register; a background task runs; its notification arrives; `bg_list`/`bg_wait` answer |
@@ -78,10 +80,10 @@ printf '{"consumedSessionRetentionMinutes":1,"unconsumedSessionRetentionMinutes"
 
 Without them it reports `NO RESULT` rather than passing silently.
 
-## Limits of a headless harness
+## Interactive coverage
 
 The auto-background timer only exists for interactive sessions
 (`reg.nonInteractive = ctx.mode !== "tui"`), and `--mode rpc` is non-interactive.
 `foreground` therefore records either outcome and requires coherence, while the
-interactive branch (`Command auto-backgrounded with ID: …`) is covered by the
-suite's timeout test rather than live.
+`tui` gate starts Pi's real UI inside the container's own tmux — an interactive
+session with no host terminal involved — and asserts that the timer fires.

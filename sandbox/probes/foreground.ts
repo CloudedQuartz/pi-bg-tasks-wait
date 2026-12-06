@@ -42,14 +42,18 @@ export default function (pi: ExtensionAPI) {
             const t1 = Date.now();
             const slow = text(await exec('bash', { command: 'sleep 6; printf slow-done', run_in_background: false, timeout: 1 }));
             const id = idsIn(slow)[0];
+            const mode = (ctx as { mode?: string }).mode;
             report({
                 event: 'timeout-path',
+                mode,
                 ms: Date.now() - t1,
                 id: id ?? null,
                 saidBackgrounded: /background/i.test(slow),
                 completedInline: /slow-done/.test(slow),
                 // Interactive: backgrounded with a message. Headless: completed inline.
                 coherent: id ? /background/i.test(slow) : /slow-done/.test(slow),
+                // Only a TUI session has the auto-background timer at all.
+                interactiveBackgrounded: mode === 'tui' ? Boolean(id) && /background/i.test(slow) : true,
             });
 
             // 3. The command keeps running and still completes when waited on.

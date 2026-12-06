@@ -72,12 +72,23 @@ case "$mode" in
             for i in \$(seq 1 90); do [ \$(grep -c '\"event\":\"done\"' /tmp/probe.jsonl 2>/dev/null) -ge 2 ] && break; sleep 1; done
             echo \"--- probe ---\"; cat /tmp/probe.jsonl 2>/dev/null; echo \"--- owner log ---\"; tail -6 /tmp/o.log; echo \"--- second log ---\"; tail -6 /tmp/s.log"
         ;;
+    tui)
+        # A TUI session is the only place the auto-background timer exists, so run
+        # Pi's real UI inside the container's own tmux and read the probe after.
+        settings=$(printf '{"extensions":["/probes/foreground.ts"]}')
+        in_container "printf '%s' '$settings' > /agent/settings.json
+            rm -f /tmp/probe.jsonl
+            tmux new-session -d -s tui 'env PROBE=/tmp/probe.jsonl pi --agent-dir /agent --model live-fixture/local --offline --no-mcp --no-context-files'
+            for i in \$(seq 1 150); do grep -q '\"event\":\"done\"' /tmp/probe.jsonl 2>/dev/null && break; sleep 1; done
+            tmux kill-session -t tui 2>/dev/null || true
+            cat /tmp/probe.jsonl 2>/dev/null"
+        ;;
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
         typecheck_once && echo "=== typecheck: ok" || { echo "=== typecheck: FAILED" >&2; exit 1; }
         missing=""
-        for p in ${ALL_GATES:-smoke foreground stale soak stress reload diskfull faults stall charset race duo endurance handoff}; do
+        for p in ${ALL_GATES:-smoke foreground tui stale soak stress reload diskfull faults stall charset race duo endurance handoff}; do
             out=$(probe "$p" 2>&1)
             if printf '%s' "$out" | grep -q '"event":"done"'; then
                 echo "=== $p: ok"
@@ -93,7 +104,7 @@ case "$mode" in
         fi
         ;;
     *)
-        echo "usage: $0 [typecheck|tests|smoke|foreground|stale|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
+        echo "usage: $0 [typecheck|tests|smoke|foreground|tui|stale|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
