@@ -284,15 +284,25 @@ export class ProcessHostClient {
         } catch {
             return [];
         }
+        // One unreadable record must not take down listing, restore, or new work.
         const snapshots = await Promise.all(
-            names.filter((name) => /^bash-[0-9a-z]{8}$/.test(name)).map((name) => this.readSnapshot(name)),
+            names.filter((name) => /^bash-[0-9a-z]{8}$/.test(name)).map(async (name) => {
+                try {
+                    return await this.readSnapshot(name);
+                } catch (error) {
+                    console.error("[bg-tasks]", error instanceof Error ? error.message : String(error));
+                    return undefined;
+                }
+            }),
         );
         return snapshots.filter((snapshot): snapshot is HostTaskSnapshot => snapshot !== undefined);
     }
 
     async readSnapshot(taskId: string): Promise<HostTaskSnapshot | undefined> {
         const files = taskPaths(this.hostKey, taskId);
-        const metadata = await readJson<Omit<HostTaskSnapshot, "result">>(files.metaPath);
+        const metadata = await readJson<Omit<HostTaskSnapshot, "result">>(files.metaPath).catch((error: unknown) => {
+            throw new Error(`Cannot read task metadata for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
+        });
         if (!metadata) return undefined;
         let result: HostTaskSnapshot["result"];
         if (metadata.status !== "running") {

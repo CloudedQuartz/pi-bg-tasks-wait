@@ -12,6 +12,7 @@ PI_GLOBAL=$(dirname "$(dirname "$(command -v pi)")")/lib/node_modules \
 PI_GLOBAL=... ./sandbox/run.sh smoke   # tools + completion notification
 PI_GLOBAL=... ./sandbox/run.sh soak    # concurrency, host crash, recovery
 PI_GLOBAL=... ./sandbox/run.sh stress  # 16-slot cap, churn, filesystem fault
+PI_GLOBAL=... ./sandbox/run.sh faults  # 18 MB output + corrupt metadata
 PI_GLOBAL=... ./sandbox/run.sh endurance # continuous batches (ENDURANCE_MS, default 5 min)
 PI_GLOBAL=... ./sandbox/run.sh handoff # real pi-subagents child handoff
 PI_GLOBAL=... ./sandbox/run.sh all     # every gate above
@@ -33,6 +34,7 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 | `smoke` | five tools register; a background task runs; its notification arrives; `bg_list`/`bg_wait` answer |
 | `soak` | 12 concurrent tasks, no duplicate or missed notification; SIGKILLed host reported as failed; fresh host recovers |
 | `stress` | 16-slot cap enforced with a clear refusal; 16/16 stops terminal; 12 churn cycles unique; injected task-dir fault surfaces an error; recovery afterwards |
+| `faults` | an 18 MB command completes with 33 KB bounded tails; a corrupt `meta.json` no longer breaks listing or new work |
 | `endurance` | continuous batches for `ENDURANCE_MS`: every task announced exactly once, one host, no zombies, RSS bounded |
 | `handoff` | real child starts a promoted task; at retention disposal the parent sees it under `Restored` |
 

@@ -56,17 +56,17 @@ probe() {
 case "$mode" in
     tests) in_container "npm test" ;;
     smoke|soak|handoff|stress) probe "$mode" ;;
-    reload|endurance) probe "$mode" ;;
+    reload|endurance|faults) probe "$mode" ;;
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
-        for p in smoke soak stress reload diskfull endurance handoff; do
+        for p in smoke soak stress reload diskfull faults endurance handoff; do
             echo "=== $p ==="
             probe "$p"
         done
         ;;
     *)
-        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|endurance|handoff|all]" >&2
+        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|faults|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
