@@ -60,7 +60,7 @@ probe() {
 case "$mode" in
     typecheck) typecheck_once ;;
     tests) in_container "npm test" ;;
-    smoke|soak|handoff|stress|foreground) probe "$mode" ;;
+    smoke|soak|handoff|stress|foreground|stale) probe "$mode" ;;
     reload|endurance|faults|stall|charset|race) probe "$mode" ;;
     duo)
         settings=$(printf '{"extensions":["/probes/duo.ts"]}')
@@ -77,7 +77,7 @@ case "$mode" in
         in_container "npm test"
         typecheck_once && echo "=== typecheck: ok" || { echo "=== typecheck: FAILED" >&2; exit 1; }
         missing=""
-        for p in ${ALL_GATES:-smoke foreground soak stress reload diskfull faults stall charset race duo endurance handoff}; do
+        for p in ${ALL_GATES:-smoke foreground stale soak stress reload diskfull faults stall charset race duo endurance handoff}; do
             out=$(probe "$p" 2>&1)
             if printf '%s' "$out" | grep -q '"event":"done"'; then
                 echo "=== $p: ok"
@@ -93,7 +93,7 @@ case "$mode" in
         fi
         ;;
     *)
-        echo "usage: $0 [typecheck|tests|smoke|foreground|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
+        echo "usage: $0 [typecheck|tests|smoke|foreground|stale|soak|stress|reload|diskfull|faults|stall|charset|race|duo|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
