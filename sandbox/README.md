@@ -14,6 +14,7 @@ PI_GLOBAL=... ./sandbox/run.sh soak    # concurrency, host crash, recovery
 PI_GLOBAL=... ./sandbox/run.sh stress  # 16-slot cap, churn, filesystem fault
 PI_GLOBAL=... ./sandbox/run.sh faults  # 18 MB output + corrupt metadata
 PI_GLOBAL=... ./sandbox/run.sh stall   # SIGSTOPped host: bounded RPC, disk reads unaffected
+PI_GLOBAL=... ./sandbox/run.sh duo     # two clients on one session file: one host, one announcement
 PI_GLOBAL=... ./sandbox/run.sh endurance # continuous batches (ENDURANCE_MS, default 5 min)
 PI_GLOBAL=... ./sandbox/run.sh handoff # real pi-subagents child handoff
 PI_GLOBAL=... ./sandbox/run.sh all     # every gate above
@@ -37,6 +38,7 @@ Probes write JSON lines to `$PROBE` and finish with `{"event":"done"}`. `PROBE_T
 | `stress` | 16-slot cap enforced with a clear refusal; 16/16 stops terminal; 12 churn cycles unique; injected task-dir fault surfaces an error; recovery afterwards |
 | `faults` | an 18 MB command completes with 33 KB bounded tails; a corrupt `meta.json` no longer breaks listing or new work |
 | `stall` | a SIGSTOPped host leaves disk-backed listing fast (`~3 ms`); `attach`/`promote`/`announce` fail at a 5 s bound, `stop` returns within 30 s and still kills the task, and no false `failed` is recorded |
+| `duo` | two clients on one session file share one host; the owner announces once and the other stays silent, because Pi gives each process its own live session id |
 | `endurance` | continuous batches for `ENDURANCE_MS`: every task announced exactly once, one host, no zombies, RSS bounded |
 | `handoff` | real child starts a promoted task; at retention disposal the parent sees it under `Restored` |
 

@@ -57,16 +57,26 @@ case "$mode" in
     tests) in_container "npm test" ;;
     smoke|soak|handoff|stress) probe "$mode" ;;
     reload|endurance|faults|stall) probe "$mode" ;;
+    duo)
+        settings=$(printf '{"extensions":["/probes/duo.ts"]}')
+        in_container "printf '%s' '$settings' > /agent/settings.json
+            rm -f /tmp/probe.jsonl /tmp/duo-id /tmp/duo.jsonl
+            ( sleep 60 | MODE=owner PROBE=/tmp/probe.jsonl pi --mode rpc --session /tmp/duo.jsonl --agent-dir /agent --model live-fixture/local --offline --no-mcp --no-context-files > /tmp/o.log 2>&1 & )
+            sleep 6
+            ( sleep 60 | MODE=second PROBE=/tmp/probe.jsonl pi --mode rpc --session /tmp/duo.jsonl --agent-dir /agent --model live-fixture/local --offline --no-mcp --no-context-files > /tmp/s.log 2>&1 & )
+            for i in \$(seq 1 90); do [ \$(grep -c '\"event\":\"done\"' /tmp/probe.jsonl 2>/dev/null) -ge 2 ] && break; sleep 1; done
+            echo \"--- probe ---\"; cat /tmp/probe.jsonl 2>/dev/null; echo \"--- owner log ---\"; tail -6 /tmp/o.log; echo \"--- second log ---\"; tail -6 /tmp/s.log"
+        ;;
     diskfull) EXTRA_DOCKER="--tmpfs /tmp/pi-bg-tasks-0:size=2m,mode=1777" probe diskfull ;;
     all)
         in_container "npm test"
-        for p in smoke soak stress reload diskfull faults stall endurance handoff; do
+        for p in smoke soak stress reload diskfull faults stall duo endurance handoff; do
             echo "=== $p ==="
             probe "$p"
         done
         ;;
     *)
-        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|faults|stall|endurance|handoff|all]" >&2
+        echo "usage: $0 [tests|smoke|soak|stress|reload|diskfull|faults|stall|duo|endurance|handoff|all]" >&2
         exit 2
         ;;
 esac
