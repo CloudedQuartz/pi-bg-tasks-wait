@@ -86,27 +86,21 @@ export function formatJobLine(job: BgJob): string {
 
 /** The bg_list / /bg-tasks text: running jobs first, then recent terminal. */
 export function formatJobList(reg: BgRegistry): string {
-    const running = [...reg.jobs.values()].filter((j) => !isTerminalStatus(j.status));
-    const terminalInMap = [...reg.jobs.values()].filter((j) => isTerminalStatus(j.status));
-    const allTerminal = [...terminalInMap, ...reg.recentTerminal];
-    const recent = allTerminal.filter((job) => !job.restored).slice(-10).toReversed();
-    const restored = allTerminal.filter((job) => job.restored).slice(-10).toReversed();
-
+    const jobs = [...reg.jobs.values()];
+    const running = jobs.filter((job) => !isTerminalStatus(job.status));
+    const terminal = [...jobs.filter((job) => isTerminalStatus(job.status)), ...reg.recentTerminal];
+    const groups: [string, BgJob[]][] = [
+        [`Running (${running.length}):`, running],
+        ["Recent:", terminal.filter((job) => !job.restored).slice(-10).toReversed()],
+        ["Restored:", terminal.filter((job) => job.restored).slice(-10).toReversed()],
+    ];
     const lines: string[] = [];
-    if (running.length === 0 && recent.length === 0 && restored.length === 0) return "No background jobs";
-    if (running.length > 0) {
-        lines.push(`Running (${running.length}):`);
-        for (const job of running) lines.push(`  ${formatJobLine(job)}`);
+    for (const [heading, group] of groups) {
+        if (group.length === 0) continue;
+        lines.push(heading);
+        for (const job of group) lines.push(`  ${formatJobLine(job)}`);
     }
-    if (recent.length > 0) {
-        lines.push(`Recent:`);
-        for (const job of recent) lines.push(`  ${formatJobLine(job)}`);
-    }
-    if (restored.length > 0) {
-        lines.push(`Restored:`);
-        for (const job of restored) lines.push(`  ${formatJobLine(job)}`);
-    }
-    return lines.join("\n");
+    return lines.length === 0 ? "No background jobs" : lines.join("\n");
 }
 
 /** Register the /bg and /bg-tasks commands and the Ctrl+Shift+B shortcut. */

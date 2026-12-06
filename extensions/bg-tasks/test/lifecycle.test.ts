@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
     completeJob,
     markTerminal,
@@ -8,6 +9,7 @@ import {
 } from "../lifecycle.ts";
 import { add, BgRegistry, createRunningJob, newJobId } from "../registry.ts";
 import { markNotified } from "../notify.ts";
+import { registerTaskTools } from "../tools-tasks.ts";
 import type { BgJob, JobOutcome, UiContext } from "../types.ts";
 
 const uiCtx = {
@@ -81,6 +83,28 @@ void describe("completeJob", () => {
         assert.equal(messages.length, 0);
         assert.equal(job.status, "killed");
     });
+});
+
+void it("lets bg_wait claim completion in the same turn as refresh", async () => {
+    const { reg, pi, messages } = harness();
+    const exit = Promise.withResolvers<JobOutcome>();
+    const job = add(reg, mkJob({ exit: exit.promise, logPath: "/dev/null" }));
+    let waitTool: ToolDefinition | undefined;
+    const api = {
+        ...pi,
+        registerTool(tool: ToolDefinition) {
+            if (tool.name === "bg_wait") waitTool = tool;
+        },
+    } as unknown as ExtensionAPI;
+    registerTaskTools(api, reg, { refresh: () => Promise.resolve() });
+    startBackgroundJob({ reg, pi: api, ctx: uiCtx, job });
+    assert.ok(waitTool);
+
+    const result = waitTool.execute("wait", { task_id: job.id }, undefined, undefined, uiCtx as ExtensionToolContext);
+    exit.resolve({ status: "completed" });
+
+    assert.match(JSON.stringify((await result).content), /Status: completed/);
+    assert.equal(messages.length, 0, "bg_wait is the sole announcement");
 });
 
 void describe("terminateJobSilently — native cancellation suppresses notification", () => {

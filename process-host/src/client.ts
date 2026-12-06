@@ -21,7 +21,6 @@ import type {
     HostUpdate,
     StartTaskRequest,
 } from "./protocol.ts";
-import { snapshotLogError } from "./log-errors.ts";
 import { updateTaskMetadata } from "./durability.ts";
 import { HOST_PROTOCOL_VERSION } from "./protocol.ts";
 
@@ -112,7 +111,7 @@ function isDisconnected(error: unknown): boolean {
 
 function completionFromSnapshot(snapshot: HostTaskSnapshot): HostCompletion {
     if (snapshot.status === "running") throw new Error(`Task is still running: ${snapshot.id}`);
-    const logError = snapshotLogError(snapshot);
+    const logError = snapshot.logError;
     return {
         status: snapshot.status,
         ...(snapshot.exitCode === undefined ? {} : { exitCode: snapshot.exitCode }),
@@ -126,6 +125,7 @@ function completionFromSnapshot(snapshot: HostTaskSnapshot): HostCompletion {
 export class ProcessHostClient {
     private socket?: ReturnType<typeof createConnection>;
     private connecting?: Promise<void>;
+    private closingSessions = 0;
     private readonly pending = new Map<string, PendingRequest>();
     private readonly waiters = new Map<string, Set<CompletionWaiter>>();
     private readonly updateListeners = new Map<string, Set<(result: AgentToolResult<any>) => void>>();
@@ -158,11 +158,8 @@ export class ProcessHostClient {
 
     async resume(taskId: string): Promise<HostTaskHandle> {
         const persisted = await this.readSnapshot(taskId);
-        if (persisted && persisted.status !== "running") {
-            return this.handle(taskId, persisted.logPath);
-        }
-        const snapshot = await this.attach(taskId);
-        return this.handle(taskId, snapshot.logPath);
+        if (persisted && persisted.status !== "running") return this.handle(taskId, persisted.logPath);
+        return this.handle(taskId, (await this.attach(taskId)).logPath);
     }
 
     private handle(taskId: string, logPath: string): HostTaskHandle {
@@ -228,63 +225,42 @@ export class ProcessHostClient {
         if (snapshot && snapshot.status !== "running") return completionFromSnapshot(snapshot);
         if (signal?.aborted) throw signal.reason ?? new Error("Wait aborted");
 
-        const completion = new Promise<HostCompletion>((resolve, reject) => {
-            let settled = false;
-            let watcher: ReturnType<typeof watch> | undefined;
-            let timer: NodeJS.Timeout | undefined;
-            let onAbort: (() => void) | undefined;
-            const cleanup = () => {
-                if (settled) return;
-                settled = true;
-                watcher?.close();
-                if (timer) clearInterval(timer);
-                if (onAbort) signal?.removeEventListener("abort", onAbort);
-                const set = this.waiters.get(taskId);
-                set?.delete(waiter);
-                if (set?.size === 0) this.waiters.delete(taskId);
-            };
-            const finish = (value: HostCompletion) => {
-                if (settled) return;
-                cleanup();
-                resolve(value);
-            };
-            const fail = (error: Error) => {
-                if (settled) return;
-                cleanup();
-                reject(error);
-            };
-            const check = async () => {
-                const current = await this.readSnapshot(taskId);
-                if (current && current.status !== "running") finish(completionFromSnapshot(current));
-            };
-            const waiter: CompletionWaiter = {
-                resolve: finish,
-                reject: fail,
-            };
-            let set = this.waiters.get(taskId);
-            if (!set) {
-                set = new Set();
-                this.waiters.set(taskId, set);
-            }
-            set.add(waiter);
-            if (signal) {
-                onAbort = () => fail(signal.reason instanceof Error ? signal.reason : new Error("Wait aborted"));
-                signal.addEventListener("abort", onAbort, { once: true });
-            }
-            try {
-                watcher = watch(taskPaths(this.hostKey, taskId).statusPath, () => void check().catch(fail));
-            } catch {
-                watcher = undefined;
-            }
-            timer = setInterval(() => void check().catch(fail), 200);
-            void check().catch(fail);
-            void this.attach(taskId).catch((error) => {
-                // A live host is required for a running task. Terminal tasks can
-                // still be read from disk after the host exits.
-                if (!settled) fail(error);
-            });
-        });
-        return completion;
+        const completion = Promise.withResolvers<HostCompletion>();
+        const waiters = this.waiters.get(taskId) ?? new Set<CompletionWaiter>();
+        let watcher: ReturnType<typeof watch> | undefined;
+        let timer: NodeJS.Timeout | undefined;
+        const removeWaiter = () => {
+            if (!waiters.delete(waiter)) return false;
+            watcher?.close();
+            clearInterval(timer);
+            signal?.removeEventListener("abort", onAbort);
+            if (waiters.size === 0) this.waiters.delete(taskId);
+            return true;
+        };
+        const waiter: CompletionWaiter = {
+            resolve(value) { if (removeWaiter()) completion.resolve(value); },
+            reject(error) { if (removeWaiter()) completion.reject(error); },
+        };
+        const onAbort = () => waiter.reject(signal?.reason instanceof Error ? signal.reason : new Error("Wait aborted"));
+        const check = async () => {
+            const current = await this.readSnapshot(taskId);
+            if (current && current.status !== "running") waiter.resolve(completionFromSnapshot(current));
+        };
+        const checkDisk = () => void check().catch(waiter.reject);
+        waiters.add(waiter);
+        this.waiters.set(taskId, waiters);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+            watcher = watch(taskPaths(this.hostKey, taskId).statusPath, checkDisk);
+        } catch {
+            // The interval still checks disk when no file watcher could be opened.
+        }
+        timer = setInterval(checkDisk, 200);
+        checkDisk();
+        void this.attach(taskId).then((attached) => {
+            if (attached.status !== "running") waiter.resolve(completionFromSnapshot(attached));
+        }).catch(waiter.reject);
+        return completion.promise;
     }
 
     onUpdate(taskId: string, callback: (result: AgentToolResult<any>) => void): () => void {
@@ -335,19 +311,18 @@ export class ProcessHostClient {
     async detach(adoptToSessionId?: string): Promise<void> {
         const ownerSessionId = this.ownerSessionId;
         if (ownerSessionId === undefined || adoptToSessionId === undefined) {
-            if (this.socket && !this.socket.destroyed) await this.detachRequest(ownerSessionId);
+            if (this.hasConnectionAttempt()) {
+                await this.closeSession(() => this.rpc("detach", "detached", { ownerSessionId }));
+            }
             return;
         }
         let detachError: unknown;
         try {
-            if (!this.socket || this.socket.destroyed) {
-                if (!existsSync(hostPaths(this.hostKey).socketPath)) {
-                    await this.adoptPersistedTasks(ownerSessionId, adoptToSessionId);
-                    return;
-                }
-                await this.ensureConnected();
+            if (!this.hasConnectionAttempt() && !existsSync(hostPaths(this.hostKey).socketPath)) {
+                await this.adoptPersistedTasks(ownerSessionId, adoptToSessionId);
+                return;
             }
-            await this.detachRequest(ownerSessionId, adoptToSessionId);
+            await this.closeSession(() => this.rpc("detach", "detached", { ownerSessionId, adoptToSessionId }));
         } catch (error) {
             detachError = error;
         } finally {
@@ -359,16 +334,6 @@ export class ProcessHostClient {
             detachError ??= error;
         }
         if (detachError !== undefined) throw detachError;
-    }
-
-    private async detachRequest(ownerSessionId?: string, adoptToSessionId?: string): Promise<void> {
-        try {
-            await this.rpc("detach", "detached", { ownerSessionId, adoptToSessionId });
-        } catch (error) {
-            if (!isDisconnected(error)) throw error;
-        } finally {
-            this.disconnect();
-        }
     }
 
     private async adoptPersistedTasks(ownerSessionId: string, adoptToSessionId: string): Promise<void> {
@@ -390,20 +355,26 @@ export class ProcessHostClient {
     }
 
     async shutdown(keepPromoted = true, adoptToSessionId?: string): Promise<void> {
-        if (!this.socket || this.socket.destroyed) return;
+        if (!this.hasConnectionAttempt()) return;
+        await this.closeSession(() => this.rpc("shutdown", "shutdown-complete", {
+            keepPromoted, adoptToSessionId, ownerSessionId: this.ownerSessionId,
+        }));
+    }
+
+    private hasConnectionAttempt(): boolean {
+        return this.connecting !== undefined || (this.socket !== undefined && !this.socket.destroyed);
+    }
+
+    private async closeSession(request: () => Promise<HostMessage>): Promise<void> {
+        this.closingSessions++;
         try {
-            await this.rpc("shutdown", "shutdown-complete", {
-                keepPromoted,
-                ...(adoptToSessionId === undefined ? {} : { adoptToSessionId }),
-                ...(this.ownerSessionId === undefined ? {} : { ownerSessionId: this.ownerSessionId }),
-            });
+            await request();
         } catch (error) {
-            // The host closes the socket immediately after acknowledging. A
-            // disconnect at this boundary is expected; start/attach/stop still
-            // surface transport failures to their callers.
+            // The host can close immediately after acknowledging detach or shutdown.
             if (!isDisconnected(error)) throw error;
         } finally {
             this.disconnect();
+            this.closingSessions--;
         }
     }
 
@@ -412,17 +383,21 @@ export class ProcessHostClient {
         this.socket = undefined;
     }
 
-    private async request(message: ClientMessage, timeoutMs = 30_000): Promise<HostMessage> {
+    private async rpc<T extends RpcMessage["type"], R extends HostMessage["type"]>(
+        type: T,
+        expected: R,
+        payload: Omit<Extract<RpcMessage, { type: T }>, "requestId" | "type">,
+    ): Promise<Extract<HostMessage, { type: R }>> {
+        const requestId = randomUUID();
         await this.ensureConnected();
+        if (type === "start" && this.closingSessions > 0) throw new Error("Process host session is closing");
         const socket = this.socket;
         if (!socket || socket.destroyed) throw new Error("Process host is not connected");
-        const requestId = "requestId" in message ? message.requestId : undefined;
-        if (!requestId) throw new Error("Host request requires a requestId");
-        return new Promise<HostMessage>((resolve, reject) => {
+        const response = await new Promise<HostMessage>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.pending.delete(requestId);
-                reject(new Error(`Process host request timed out: ${message.type}`));
-            }, timeoutMs);
+                reject(new Error(`Process host request timed out: ${type}`));
+            }, 30_000);
             this.pending.set(requestId, {
                 resolve(response) {
                     clearTimeout(timer);
@@ -433,23 +408,13 @@ export class ProcessHostClient {
                     reject(error);
                 },
             });
-            socket.write(`${JSON.stringify(message)}\n`, (error) => {
+            socket.write(`${JSON.stringify({ type, requestId, ...payload })}\n`, (error) => {
                 if (!error) return;
                 this.pending.delete(requestId);
                 clearTimeout(timer);
                 reject(error);
             });
         });
-    }
-
-    private async rpc<T extends RpcMessage["type"], R extends HostMessage["type"]>(
-        type: T,
-        expected: R,
-        payload: Omit<Extract<RpcMessage, { type: T }>, "requestId" | "type">,
-        timeoutMs = 30_000,
-    ): Promise<Extract<HostMessage, { type: R }>> {
-        const requestId = randomUUID();
-        const response = await this.request({ type, requestId, ...payload } as ClientMessage, timeoutMs);
         if (response.type !== expected) throw new Error(`Unexpected host response: ${response.type}`);
         return response as Extract<HostMessage, { type: R }>;
     }
@@ -499,20 +464,14 @@ export class ProcessHostClient {
     private connectSocket(): Promise<void> {
         return new Promise((resolve, reject) => {
             const socket = createConnection(hostPaths(this.hostKey).socketPath);
-            let settled = false;
-            const finish = (error?: Error) => {
-                if (settled) return;
-                settled = true;
-                if (error) reject(error);
-                else resolve();
-            };
             const timer = setTimeout(() => {
                 socket.destroy();
-                finish(new Error("Timed out connecting to process host"));
+                reject(new Error("Timed out connecting to process host"));
             }, 2_000);
             const lines = createInterface({ input: socket });
             lines.on("error", () => socket.destroy());
             lines.on("line", (line) => {
+                if (socket.destroyed) return;
                 let message: HostMessage;
                 try {
                     message = JSON.parse(line) as HostMessage;
@@ -520,25 +479,25 @@ export class ProcessHostClient {
                     return;
                 }
                 if (message.type === "ready") {
+                    clearTimeout(timer);
                     if (message.protocolVersion !== HOST_PROTOCOL_VERSION) {
-                        clearTimeout(timer);
                         socket.destroy();
-                        finish(new Error(`Unsupported host protocol: ${message.protocolVersion}`));
+                        reject(new HostProtocolMismatchError(`Unsupported host protocol: ${message.protocolVersion}; expected ${HOST_PROTOCOL_VERSION}. Restart Pi to replace the host.`));
                         return;
                     }
-                    clearTimeout(timer);
-                    finish();
+                    this.socket = socket;
+                    resolve();
+                    return;
                 }
-                this.handleMessage(message);
+                if (this.socket === socket) this.handleMessage(message);
             });
             socket.once("connect", () => {
-                this.socket = socket;
                 socket.unref();
                 socket.write(`${JSON.stringify({ type: "hello", ownerPid: this.ownerPid, ownerSessionId: this.ownerSessionId, protocolVersion: HOST_PROTOCOL_VERSION } satisfies ClientMessage)}\n`);
             });
             socket.once("error", (error) => {
                 clearTimeout(timer);
-                finish(error);
+                reject(error);
             });
             socket.once("close", () => {
                 clearTimeout(timer);
@@ -550,7 +509,7 @@ export class ProcessHostClient {
                     this.rejectPending(reason);
                     this.rejectWaiters(reason);
                 }
-                finish(reason);
+                reject(reason);
             });
         });
     }
@@ -561,10 +520,7 @@ export class ProcessHostClient {
             return;
         }
         if (message.type === "update") {
-            const lastSeq = this.lastUpdateSeq.get(message.taskId) ?? 0;
-            if (message.update.seq <= lastSeq) return;
-            this.lastUpdateSeq.set(message.taskId, message.update.seq);
-            this.emitUpdate(message.taskId, message.update.result);
+            this.emitUpdate(message.taskId, message.update);
             return;
         }
         if (message.type === "completed") {
@@ -632,18 +588,17 @@ export class ProcessHostClient {
         for (const line of text.split("\n")) {
             if (!line) continue;
             try {
-                const update = JSON.parse(line) as HostUpdate;
-                const lastSeq = this.lastUpdateSeq.get(taskId) ?? 0;
-                if (update.seq <= lastSeq) continue;
-                this.lastUpdateSeq.set(taskId, update.seq);
-                this.emitUpdate(taskId, update.result);
+                this.emitUpdate(taskId, JSON.parse(line) as HostUpdate);
             } catch {
                 // Ignore a partially written final line.
             }
         }
     }
 
-    private emitUpdate(taskId: string, result: AgentToolResult<any>): void {
-        for (const callback of this.updateListeners.get(taskId) ?? []) callback(result);
+    private emitUpdate(taskId: string, update: HostUpdate): void {
+        const lastSeq = this.lastUpdateSeq.get(taskId) ?? 0;
+        if (update.seq <= lastSeq) return;
+        this.lastUpdateSeq.set(taskId, update.seq);
+        for (const callback of this.updateListeners.get(taskId) ?? []) callback(update.result);
     }
 }

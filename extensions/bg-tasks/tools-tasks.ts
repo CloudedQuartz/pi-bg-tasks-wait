@@ -18,12 +18,6 @@ import { markNotified } from "./notify.ts";
 import { formatJobList, renderStatusPill } from "./ui.ts";
 import { readBoundedTail, stripAnsi } from "./output.ts";
 
-function requireJob(reg: BgRegistry, taskId: string): BgJob {
-    const job = findJob(reg, taskId);
-    if (!job) throw new Error(`Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`);
-    return job;
-}
-
 function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
     return { content: [{ type: "text", text }], details: undefined };
 }
@@ -49,35 +43,20 @@ function jobOutputText(job: BgJob): string {
     ].join("\n"));
 }
 
-async function waitForJob(job: BgJob, timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<void> {
+async function waitForJob(job: BgJob, timeoutMs: number | undefined, signal: AbortSignal): Promise<void> {
     if (isTerminalStatus(job.status)) return;
     const done = ensureCompletionPromise(job);
-    if (timeoutMs === undefined && signal === undefined) {
-        await done;
-        return;
-    }
-    if (signal?.aborted) throw signal.reason ?? new Error("Wait aborted");
+    if (signal.aborted) throw signal.reason ?? new Error("Wait aborted");
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onAbort: (() => void) | undefined;
+    const interrupted = Promise.withResolvers<void>();
+    const onAbort = () => interrupted.reject(signal.reason ?? new Error("Wait aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    const timer = timeoutMs === undefined ? undefined : setTimeout(interrupted.resolve, timeoutMs).unref();
     try {
-        const waits: Promise<void>[] = [done];
-        if (timeoutMs !== undefined) {
-            waits.push(new Promise<void>((resolve) => {
-                timer = setTimeout(resolve, timeoutMs);
-                timer.unref();
-            }));
-        }
-        if (signal) {
-            waits.push(new Promise<void>((_resolve, reject) => {
-                onAbort = () => reject(signal.reason ?? new Error("Wait aborted"));
-                signal.addEventListener("abort", onAbort, { once: true });
-            }));
-        }
-        await Promise.race(waits);
+        await Promise.race([done, interrupted.promise]);
     } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        if (onAbort) signal?.removeEventListener("abort", onAbort);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
     }
 }
 
@@ -100,6 +79,12 @@ function metaText(job: BgJob, message: string): string {
 
 /** Register bg_list / bg_output / bg_wait / bg_stop. */
 export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry, host: Pick<BgHostSession, "refresh">): void {
+    function requireJob(taskId: string): BgJob {
+        const job = findJob(reg, taskId);
+        if (!job) throw new Error(`Unknown task: ${taskId}. Use bg_list to see running and recent tasks.`);
+        return job;
+    }
+
     pi.registerTool({
         name: "bg_list",
         label: "Background Task List",
@@ -133,7 +118,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry, host: Pick<
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             await host.refresh(ctx, { notifyTerminal: false });
             const { task_id: taskId } = params as { task_id: string };
-            const job = requireJob(reg, taskId);
+            const job = requireJob(taskId);
             latchTerminalOutcome(reg, job, ctx);
             return textResult(jobOutputText(job));
         },
@@ -160,7 +145,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry, host: Pick<
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
             await host.refresh(ctx, { notifyTerminal: false });
             const { task_id: taskId, timeout_ms: timeoutMs } = params as { task_id: string; timeout_ms?: number };
-            const job = requireJob(reg, taskId);
+            const job = requireJob(taskId);
 
             const controller = new AbortController();
             let cancelled = false;
@@ -205,7 +190,7 @@ export function registerTaskTools(pi: ExtensionAPI, reg: BgRegistry, host: Pick<
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             await host.refresh(ctx, { notifyTerminal: false });
             const { task_id: taskId, reason } = params as { task_id: string; reason?: string };
-            const job = requireJob(reg, taskId);
+            const job = requireJob(taskId);
 
             if (isTerminalStatus(job.status)) {
                 latchTerminalOutcome(reg, job, ctx);

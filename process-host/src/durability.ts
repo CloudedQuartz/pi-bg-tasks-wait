@@ -80,13 +80,22 @@ function tryMetadataLockSync(path: string, token: string): MetadataLock | undefi
     }
 }
 
+/** A lock that cannot be parsed is still a lock: retry instead of failing the write. */
+async function readLockOwner(path: string): Promise<{ pid?: number; token?: string } | undefined> {
+    try {
+        return await readJson<{ pid?: number; token?: string }>(path);
+    } catch {
+        return undefined;
+    }
+}
+
 async function acquireMetadataLock(path: string): Promise<MetadataLock> {
     const deadline = Date.now() + 5_000;
     for (;;) {
         const token = randomUUID();
         const lock = await tryMetadataLock(path, token);
         if (lock) return lock;
-        const owner = await readJson<{ pid?: number; token?: string }>(path);
+        const owner = await readLockOwner(path);
         await removeStaleLock(path, owner ?? {});
         if (Date.now() >= deadline) throw new Error(`Timed out locking task metadata: ${path}`);
         await new Promise((resolve) => setTimeout(resolve, 10));

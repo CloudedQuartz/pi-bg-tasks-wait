@@ -6,7 +6,7 @@ import {
     type ExtensionAPI,
     type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { BgRegistry, atConcurrencyLimit, newJobId } from "./registry.ts";
 import {
     DEFAULT_TIMEOUT_MS,
@@ -15,7 +15,7 @@ import {
     type BackgroundReason,
     type BgJob,
 } from "./types.ts";
-import { createHostJob, startBackgroundJob } from "./lifecycle.ts";
+import { createHostJob } from "./lifecycle.ts";
 import { unwrapSandboxCommand } from "./unwrap.ts";
 import { clearBackgroundHint, renderStatusPill, showBackgroundHint } from "./ui.ts";
 import type { BgHostSession } from "./host-session.ts";
@@ -27,18 +27,11 @@ const bashParamSchema = Type.Object({
     description: Type.Optional(Type.String({ description: "Short description of what this command does" })),
 });
 
-type BashParams = {
-    command: string;
-    timeout?: number;
-    run_in_background?: boolean;
-    description?: string;
-};
-
 const NO_WAIT_HINT =
     "next_step: Continue independent work, or use bg_wait if you need this task's result before continuing. " +
     "Otherwise you will be automatically notified when it completes — do not poll or use bg_output as a wait loop.";
 
-function backgroundResult(jobId: string, logPath: string, reason?: BackgroundReason): string {
+function backgroundResult({ id: jobId, logPath }: BgJob, reason?: BackgroundReason) {
     let head: string;
     switch (reason) {
         case "manual":
@@ -53,7 +46,8 @@ function backgroundResult(jobId: string, logPath: string, reason?: BackgroundRea
         default:
             head = `Command running in background with ID: ${jobId}.`;
     }
-    return `${head} Output is being written to: ${logPath}\n${NO_WAIT_HINT}`;
+    const text = `${head} Output is being written to: ${logPath}\n${NO_WAIT_HINT}`;
+    return { content: [{ type: "text" as const, text }], details: undefined };
 }
 
 interface LaunchArgs {
@@ -92,7 +86,7 @@ export function registerBashTool(
         parameters: bashParamSchema,
 
         async execute(toolCallId, params, signal, onUpdate, ctx) {
-            const p = params as BashParams;
+            const p = params as Static<typeof bashParamSchema>;
             if (p.timeout !== undefined && (!Number.isFinite(p.timeout) || p.timeout <= 0)) {
                 throw new Error("Invalid timeout: must be a finite number of seconds");
             }
@@ -102,37 +96,25 @@ export function registerBashTool(
                     `Stop or wait for existing jobs before starting new ones.`
                 );
             }
-            const displayCommand = unwrapSandboxCommand(p.command);
-            if (p.run_in_background) {
-                const { job, execution } = await startExecution({
-                    toolCallId: toolCallId, command: p.command, displayCommand, name: p.description, ctx, reg, pi, host,
-                    isBackgrounded: true,
-                });
-                void execution.catch(() => {});
-                return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath) }], details: undefined };
+            const launch: LaunchArgs = {
+                toolCallId, command: p.command, displayCommand: unwrapSandboxCommand(p.command),
+                name: p.description, ctx, reg, pi, host,
+            };
+            if (!p.run_in_background) {
+                return runForeground(launch, p.timeout === undefined ? DEFAULT_TIMEOUT_MS : p.timeout * 1000, signal, onUpdate);
             }
-            return runForeground({
-                toolCallId,
-                command: p.command,
-                displayCommand,
-                name: p.description,
-                timeoutMs: (p.timeout ?? DEFAULT_TIMEOUT_MS / 1000) * 1000,
-                signal,
-                onUpdate,
-                ctx,
-                reg,
-                pi,
-                host,
-            });
+            const { job, execution } = await startExecution(launch, true);
+            void execution.catch(() => {});
+            return backgroundResult(job);
         },
     });
 }
 
-async function startExecution(args: LaunchArgs & {
-    isBackgrounded: boolean;
-    onUpdate?: AgentToolUpdateCallback;
-}) {
-    const { toolCallId, command, displayCommand, name, ctx, reg, pi, host, isBackgrounded, onUpdate } = args;
+async function startExecution(
+    { toolCallId, command, displayCommand, name, ctx, reg, pi, host }: LaunchArgs,
+    isBackgrounded: boolean,
+    onUpdate?: AgentToolUpdateCallback,
+) {
     const settings = pi.getSettings();
     const id = newJobId(reg);
     const client = host.host;
@@ -154,8 +136,10 @@ async function startExecution(args: LaunchArgs & {
             thinkingLevel: ctx.thinkingLevel,
         },
     });
-    const { job, execution } = createHostJob({
+    return createHostJob({
         reg,
+        pi,
+        ctx,
         client,
         handle,
         command: displayCommand,
@@ -164,22 +148,20 @@ async function startExecution(args: LaunchArgs & {
         isBackgrounded,
         onUpdate,
     });
-    startBackgroundJob({ reg, pi, ctx, job });
-    return { job, execution };
 }
 
-async function runForeground(args: LaunchArgs & {
-    timeoutMs: number;
-    signal: AbortSignal | undefined;
-    onUpdate: AgentToolUpdateCallback | undefined;
-}) {
-    const { toolCallId, command, displayCommand, name, timeoutMs, signal, onUpdate, ctx, reg, pi, host } = args;
+async function runForeground(
+    launch: LaunchArgs,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    onUpdate: AgentToolUpdateCallback | undefined,
+) {
+    const { toolCallId, ctx, reg } = launch;
     let pauseRequested = false;
-    let pauseResolve: ((reason: BackgroundReason) => void) | undefined;
-    const pausePromise = new Promise<BackgroundReason>((resolve) => { pauseResolve = resolve; });
+    const pause = Promise.withResolvers<BackgroundReason>();
     const requestPause = (reason: BackgroundReason) => {
         pauseRequested = true;
-        pauseResolve?.(reason);
+        pause.resolve(reason);
     };
     // Register before host startup so Ctrl+Shift+B / steering / timeout can
     // release a command even while the reusable host is still warming up.
@@ -205,18 +187,14 @@ async function runForeground(args: LaunchArgs & {
     timeoutTimer?.unref();
 
     try {
-        const started = await startExecution({
-            toolCallId, command, displayCommand, name, ctx, reg, pi, host,
-            isBackgrounded: false,
-            onUpdate,
-        });
+        const started = await startExecution(launch, false, onUpdate);
         job = started.job;
-        const execution = started.execution;
+        const { execution } = started;
         if (turnAborted && !pauseRequested) job.abortController.abort();
 
         const race = await Promise.race([
             execution.then((result) => ({ kind: "completed" as const, result })),
-            pausePromise.then((reason) => ({ kind: "background" as const, reason })),
+            pause.promise.then((reason) => ({ kind: "background" as const, reason })),
         ]);
         if (race.kind === "completed") return race.result;
         if (job.status !== "running") return execution;
@@ -232,7 +210,7 @@ async function runForeground(args: LaunchArgs & {
         job.isBackgrounded = true;
         renderStatusPill(reg, ctx);
         void execution.catch(() => {});
-        return { content: [{ type: "text" as const, text: backgroundResult(job.id, job.logPath, race.reason) }], details: undefined };
+        return backgroundResult(job, race.reason);
     } finally {
         clearTimeout(hintTimer);
         if (timeoutTimer) clearTimeout(timeoutTimer);

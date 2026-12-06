@@ -9,23 +9,8 @@ interface SessionHeader {
     parentSession?: string;
 }
 
-export interface HostPaths {
-    root: string;
-    socketPath: string;
-    lockPath: string;
-    metaPath: string;
-    logPath: string;
-    tasksDir: string;
-}
-
-export interface TaskPaths {
-    dir: string;
-    metaPath: string;
-    statusPath: string;
-    resultPath: string;
-    updatesPath: string;
-    logPath: string;
-}
+export type HostPaths = ReturnType<typeof hostPaths>;
+export type TaskPaths = ReturnType<typeof taskPaths>;
 
 export function processStateDir(): string {
     const uid = process.getuid?.();
@@ -42,7 +27,7 @@ export async function ensurePrivateDir(path: string): Promise<void> {
     }
 }
 
-export function hostPaths(hostKey: string): HostPaths {
+export function hostPaths(hostKey: string) {
     assertHostKey(hostKey);
     const root = join(processStateDir(), "hosts", hostKey);
     return {
@@ -55,7 +40,7 @@ export function hostPaths(hostKey: string): HostPaths {
     };
 }
 
-export function taskPaths(hostKey: string, taskId: string): TaskPaths {
+export function taskPaths(hostKey: string, taskId: string) {
     assertHostKey(hostKey);
     assertTaskId(taskId);
     const dir = join(hostPaths(hostKey).tasksDir, taskId);
@@ -112,9 +97,8 @@ export async function readJson<T>(path: string): Promise<T | undefined> {
  */
 async function readCoordinationFile<T extends object>(path: string): Promise<T | undefined> {
     try {
-        return JSON.parse(await readFile(path, "utf8")) as T;
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        return await readJson<T>(path);
+    } catch {
         return {} as T;
     }
 }

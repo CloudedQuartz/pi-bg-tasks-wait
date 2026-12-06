@@ -2,7 +2,6 @@
 
 import { HostReleasedError, type ProcessHostClient, type HostTaskHandle } from "../../process-host/src/client.ts";
 import { markAnnouncedSync, failTask } from "../../process-host/src/durability.ts";
-import { completionLogError } from "../../process-host/src/log-errors.ts";
 import type { HostCompletion } from "../../process-host/src/protocol.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -13,7 +12,7 @@ import {
     type UiContext,
 } from "./types.ts";
 import type { BgRegistry } from "./registry.ts";
-import { createRunningJob, forget } from "./registry.ts";
+import { add, createRunningJob, forget } from "./registry.ts";
 import { markNotified, sendTaskNotification } from "./notify.ts";
 import { renderStatusPill } from "./ui.ts";
 
@@ -28,9 +27,17 @@ export function exitFromCompletion(completion: HostCompletion): JobOutcome {
     };
 }
 
-/** Build the common BgJob wiring for a live or restored host task. */
+export function persistHostNotification(client: ProcessHostClient, taskId: string): boolean {
+    const claimed = markAnnouncedSync(client.hostKey, taskId);
+    if (claimed) void client.markAnnounced(taskId).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
+    return claimed;
+}
+
+/** Register a live or restored host task and watch its completion. */
 export function createHostJob(args: {
     reg: BgRegistry;
+    pi: Pick<ExtensionAPI, "sendMessage">;
+    ctx: UiContext;
     client: ProcessHostClient;
     handle: HostTaskHandle;
     command: string;
@@ -40,17 +47,10 @@ export function createHostJob(args: {
     onUpdate?: (result: HostUpdateResult) => void;
     stopError?: string;
 }): { job: BgJob; execution: Promise<HostUpdateResult> } {
-    const { reg, client, handle, command, toolCallId, name, isBackgrounded, onUpdate, stopError } = args;
+    const { reg, pi, ctx, client, handle, command, toolCallId, name, isBackgrounded, onUpdate, stopError } = args;
     const id = handle.id;
     const abortController = new AbortController();
-    abortController.signal.addEventListener("abort", () => {
-        void handle.stop(job?.stopReason).catch((error) => console.error("[bg-tasks]", stopError ?? "task stop failed", error));
-    }, { once: true });
-    let job: BgJob | undefined;
-    const offUpdate = onUpdate
-        ? handle.onUpdate((update) => { if (!job?.isBackgrounded) onUpdate(update); })
-        : () => {};
-    job = createRunningJob({
+    const job = createRunningJob({
         id,
         command,
         logPath: handle.logPath,
@@ -59,15 +59,15 @@ export function createHostJob(args: {
         isBackgrounded,
         abortController,
         exit: handle.done.then((completion) => {
-            const logError = completionLogError(completion);
-            if (logError !== undefined && job) job.logError = logError;
-            if (completion.error !== undefined && job) job.error = completion.error;
-            if (completion.stopReason !== undefined && job) job.stopReason ??= completion.stopReason;
+            const logError = completion.logError;
+            if (logError !== undefined) job.logError = logError;
+            if (completion.error !== undefined) job.error = completion.error;
+            if (completion.stopReason !== undefined) job.stopReason ??= completion.stopReason;
             return exitFromCompletion(completion);
         }, async (error) => {
             if (error instanceof HostReleasedError) {
                 // The parent took over this session's work; its record must not be rewritten.
-                if (job) job.detached = true;
+                job.detached = true;
                 throw error;
             }
             const message = error instanceof Error ? error.message : String(error);
@@ -77,19 +77,25 @@ export function createHostJob(args: {
             throw error;
         }),
     });
+    // Registered after the job exists so the listener can never observe it mid-initialization.
+    abortController.signal.addEventListener("abort", () => {
+        void handle.stop(job.stopReason).catch((error) => console.error("[bg-tasks]", stopError ?? "task stop failed", error));
+    }, { once: true });
     job.promote = () => handle.promote().then(() => undefined);
-    job.persistNotified = () => {
-        const claimed = markAnnouncedSync(client.hostKey, id);
-        if (claimed) void client.markAnnounced(id).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
-        return claimed;
-    };
+    job.persistNotified = () => persistHostNotification(client, id);
+    // Subscribe after the job exists so the callback never observes it mid-initialization.
+    const offUpdate = onUpdate
+        ? handle.onUpdate((update) => { if (!job.isBackgrounded) onUpdate(update); })
+        : undefined;
     const execution = handle.done.then((completion) => {
         if (completion.error) throw new Error(completion.error);
         if (!completion.result) throw new Error(`Command ${completion.status} without a result`);
         return completion.result;
     });
-    void execution.then(offUpdate, offUpdate);
-    reg.jobs.set(id, job);
+    // Always consume the rejection; an unhandled one would fail the session.
+    void execution.then(() => offUpdate?.(), () => offUpdate?.());
+    add(reg, job);
+    startBackgroundJob({ reg, pi, ctx, job });
     return { job, execution };
 }
 
@@ -104,14 +110,7 @@ export function startBackgroundJob(args: {
     ensureCompletionPromise(job);
     void job.exit.then((result) => {
         if (job.detached) return;
-        completeJob({
-            job,
-            status: result.status,
-            ...(result.code === undefined ? {} : { code: result.code }),
-            reg,
-            pi,
-            ctx,
-        });
+        completeJob({ reg, pi, ctx, job, status: result.status, code: result.code });
     }, (error) => {
         if (job.detached || isTerminalStatus(job.status)) return;
         job.logError = error instanceof Error ? error.message : String(error);

@@ -27,7 +27,7 @@ export interface StartTaskRequest {
     session: NativeSessionContext;
 }
 
-export interface HostTaskSnapshot {
+export interface HostTaskSnapshot extends Omit<HostCompletion, "status"> {
     id: string;
     /** Current registry owner after session/subagent adoption. */
     ownerSessionId?: string;
@@ -38,17 +38,10 @@ export interface HostTaskSnapshot {
     announced: boolean;
     startedAt: number;
     completedAt?: number;
-    exitCode?: number;
     logPath: string;
     updatesPath: string;
     resultPath: string;
     metaPath: string;
-    result?: AgentToolResult<any>;
-    error?: string;
-    /** Full-log tee failure; command status remains independent. */
-    logError?: string;
-    /** Why the task was deliberately stopped. */
-    stopReason?: string;
     lastUpdateSeq: number;
 }
 

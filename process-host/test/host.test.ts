@@ -210,6 +210,24 @@ void describe("native process host", () => {
         }
     });
 
+    void it("resumes a terminal task from disk without starting a host", async () => {
+        const key = await testKey("terminal-resume");
+        const first = makeClient(key);
+        const task = request("echo terminal-resume");
+        const handle = await first.start(task);
+        await handle.done;
+        await first.shutdown(false);
+        const deadline = Date.now() + 3_000;
+        while (existsSync(hostPaths(key).socketPath) && Date.now() < deadline) await sleep(20);
+        assert.equal(existsSync(hostPaths(key).socketPath), false, "host exited");
+
+        const replacement = makeClient(key);
+        const resumed = await replacement.resume(task.id);
+        assert.equal((await resumed.done).status, "completed");
+        // A terminal task needs no host; connecting would spawn one that stays resident.
+        assert.equal((replacement as unknown as { socket?: unknown }).socket, undefined, "resume did not connect to a host");
+    });
+
     void it("aborts an unpromoted foreground task when its client exits", async () => {
         const key = await testKey("foreground");
         const client = makeClient(key);
@@ -345,6 +363,47 @@ void describe("native process host", () => {
         assert.ok(meta?.pid && pidAlive(meta.pid), "host survives persistence failures");
         const valid = await client.start(request("echo after-metadata-failure"));
         assert.equal((await valid.done).status, "completed");
+    });
+
+    void it("settles a late waiter from the host when terminal metadata could not be saved", async () => {
+        const key = await testKey("late-wait-metadata-failure");
+        const first = makeClient(key);
+        const task = request("sleep 30");
+        const handle = await first.start(task);
+        const done = handle.done;
+        const lock = `${taskPaths(key, task.id).metaPath}.lock`;
+        mkdirSync(lock);
+        try {
+            await assert.rejects(handle.stop(), /EISDIR/);
+            assert.equal((await done).status, "killed");
+            const late = makeClient(key);
+            assert.equal((await late.readSnapshot(task.id))?.status, "running", "disk still has the last saved state");
+            assert.equal((await late.wait(task.id, AbortSignal.timeout(1_000))).status, "killed");
+        } finally {
+            rmSync(lock, { recursive: true, force: true });
+        }
+    });
+
+    void it("keeps the host alive until terminal metadata is written", { timeout: 15_000 }, async () => {
+        const key = await testKey("finalize-during-shutdown");
+        const client = makeClient(key);
+        const task = request("sleep 0.5");
+        const lock = `${taskPaths(key, task.id).metaPath}.lock`;
+        await client.start(task);
+        // Hold the metadata lock the way another process would, briefly.
+        writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "test-holder" }), { flag: "wx" });
+        try {
+            await waitForFile(taskPaths(key, task.id).resultPath, 10_000);
+            await client.shutdown(false);
+            assert.equal(existsSync(hostPaths(key).metaPath), true, "shutdown waits for the pending terminal write");
+        } finally {
+            rmSync(lock, { recursive: true, force: true });
+        }
+        const deadline = Date.now() + 5_000;
+        while (existsSync(hostPaths(key).metaPath) && Date.now() < deadline) await sleep(20);
+        assert.equal(existsSync(hostPaths(key).metaPath), false, "host exits after persisting");
+        const snapshot = await makeClient(key).readSnapshot(task.id);
+        assert.equal(snapshot?.status, "completed", "terminal status survives the exit");
     });
 
     void it("survives a real client process exit and reconnects", { timeout: 15_000 }, async () => {

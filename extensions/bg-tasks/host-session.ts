@@ -1,14 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { ProcessHostClient, type HostTaskHandle } from "../../process-host/src/client.ts";
-import { failTask, markAnnouncedSync } from "../../process-host/src/durability.ts";
+import { HostProtocolMismatchError, ProcessHostClient, type HostTaskHandle } from "../../process-host/src/client.ts";
+import { failTask } from "../../process-host/src/durability.ts";
 import {
     resolveSessionIdentity,
     type ResolvedSessionIdentity,
 } from "../../process-host/src/paths.ts";
-import { snapshotLogError } from "../../process-host/src/log-errors.ts";
 import type { HostTaskSnapshot } from "../../process-host/src/protocol.ts";
 import { BgRegistry, add, findJob, forget } from "./registry.ts";
-import { createHostJob, exitFromCompletion, startBackgroundJob } from "./lifecycle.ts";
+import { createHostJob, exitFromCompletion, persistHostNotification } from "./lifecycle.ts";
 import { sendTaskNotification } from "./notify.ts";
 import type { BgJob, UiContext } from "./types.ts";
 
@@ -21,12 +20,6 @@ interface SessionContextLike {
     model?: { provider: string; id: string };
     thinkingLevel?: string;
     ui: UiContext["ui"];
-}
-
-function persistNotification(client: ProcessHostClient, taskId: string): boolean {
-    const claimed = markAnnouncedSync(client.hostKey, taskId);
-    if (claimed) void client.markAnnounced(taskId).catch((error) => console.error("[bg-tasks] notification latch failed:", error));
-    return claimed;
 }
 
 /** Owns the detached native host for one extension/session lifetime. */
@@ -65,7 +58,7 @@ export class BgHostSession {
         );
         this.identity = identity;
         this.client = new ProcessHostClient(identity.hostKey, process.pid, identity.sessionId);
-        await this.restore(ctx);
+        await this.refresh(ctx);
     }
 
     /** Take over a disposed child session's promoted tasks and stop its leftover work. */
@@ -75,10 +68,20 @@ export class BgHostSession {
     }
 
     async refresh(ctx: SessionContextLike, options: { notifyTerminal?: boolean } = {}): Promise<void> {
-        if (!this.client) return;
-        if (this.refreshing) return this.refreshing;
-        this.refreshing = this.restore(ctx, options.notifyTerminal ?? true).finally(() => { this.refreshing = undefined; });
-        return this.refreshing;
+        const client = this.client;
+        if (!client) return;
+        const notifyTerminal = options.notifyTerminal ?? true;
+        // A notifying caller may be following a new adoption that the current scan missed.
+        while (this.refreshing) {
+            if (!notifyTerminal) return this.refreshing;
+            await this.refreshing;
+            if (this.client !== client) return;
+        }
+        const scan = this.restore(ctx, notifyTerminal).finally(() => {
+            if (this.refreshing === scan) this.refreshing = undefined;
+        });
+        this.refreshing = scan;
+        return scan;
     }
 
     async shutdown(): Promise<void> {
@@ -87,6 +90,7 @@ export class BgHostSession {
         const identity = this.identity;
         this.client = undefined;
         this.identity = undefined;
+        this.refreshing = undefined;
         if (!client || !identity) return;
         try {
             if (identity.subagentParentSessionId === undefined) {
@@ -104,9 +108,13 @@ export class BgHostSession {
     private async restore(ctx: SessionContextLike, notifyTerminal = true): Promise<void> {
         const client = this.host;
         const ownerSessionId = this.ownerSessionId;
-        const promoted = (await client.listTasks()).filter(
-            (snapshot) => snapshot.promoted && snapshot.ownerSessionId === ownerSessionId,
-        );
+        const sessionId = this.identity?.sessionId;
+        // A fork uses the root registry for its own launches, but its children
+        // transfer work to the immediate parent session ID.
+        const promoted = (await client.listTasks()).filter((snapshot) => snapshot.promoted && (
+            snapshot.ownerSessionId === ownerSessionId ||
+            (sessionId !== undefined && snapshot.ownerSessionId === sessionId)
+        ));
         const running = promoted.filter((snapshot) => snapshot.status === "running");
         const terminal = promoted
             .filter((snapshot) => snapshot.status !== "running")
@@ -114,7 +122,14 @@ export class BgHostSession {
             .slice(0, 20);
         const snapshots = [...running, ...terminal].sort((a, b) => a.startedAt - b.startedAt);
         for (const snapshot of snapshots) {
-            if (findJob(this.reg, snapshot.id)) continue;
+            if (this.client !== client) return;
+            const existing = findJob(this.reg, snapshot.id);
+            if (existing) {
+                if (notifyTerminal && existing.restored && !existing.notified) {
+                    sendTaskNotification({ reg: this.reg, pi: this.pi, job: existing });
+                }
+                continue;
+            }
             if (snapshot.status === "running") {
                 await this.restoreRunning(client, snapshot, ctx, notifyTerminal);
             } else {
@@ -133,10 +148,13 @@ export class BgHostSession {
         try {
             handle = await client.resume(snapshot.id);
         } catch (error) {
+            if (this.client !== client) return;
+            if (error instanceof HostProtocolMismatchError) throw error;
             const message = error instanceof Error ? error.message : String(error);
             await failTask(client.hostKey, snapshot.id, `Process host unavailable: ${message}`).catch((persistError) =>
                 console.error("[bg-tasks] failed-task persistence failed:", persistError)
             );
+            if (this.client !== client) return;
             this.restoreTerminal(client, {
                 ...snapshot,
                 status: "failed",
@@ -145,8 +163,11 @@ export class BgHostSession {
             }, notifyTerminal);
             return;
         }
-        const { job } = createHostJob({
+        if (this.client !== client) return;
+        createHostJob({
             reg: this.reg,
+            pi: this.pi,
+            ctx,
             client,
             handle,
             command: snapshot.command,
@@ -154,7 +175,6 @@ export class BgHostSession {
             isBackgrounded: true,
             stopError: "restored task stop failed",
         });
-        startBackgroundJob({ reg: this.reg, pi: this.pi, ctx, job });
     }
 
     private restoreTerminal(client: ProcessHostClient, snapshot: HostTaskSnapshot, notify = true): void {
@@ -166,7 +186,7 @@ export class BgHostSession {
             status,
             exitCode: snapshot.exitCode,
             logPath: snapshot.logPath,
-            logError: snapshotLogError(snapshot),
+            logError: snapshot.logError,
             error: snapshot.error,
             stopReason: snapshot.stopReason,
             toolCallId: `restored:${snapshot.id}`,
@@ -175,7 +195,7 @@ export class BgHostSession {
             isBackgrounded: true,
             notified: snapshot.announced,
             restored: true,
-            persistNotified: () => persistNotification(client, snapshot.id),
+            persistNotified: () => persistHostNotification(client, snapshot.id),
         };
         add(this.reg, job);
         if (job.notified) forget(this.reg, job);
