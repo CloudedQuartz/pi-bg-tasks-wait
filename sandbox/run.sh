@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Run the extension inside an isolated container.
+#
+#   PI_GLOBAL=/path/to/node/lib/node_modules ./sandbox/run.sh tests
+#   PI_GLOBAL=... ./sandbox/run.sh smoke|soak|handoff|all
+#
+# The repo is mounted read-write at /work; Pi's global install is mounted
+# read-only at its original path, which module resolution and the detached
+# host's `pi` entry both rely on; /agent is a throwaway agent dir.
+set -eo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+stage=${STAGE:-${TMPDIR:-/tmp}/pi-bg-sandbox}
+agent="$stage/agent"
+mode=${1:-tests}
+
+if [ -z "${PI_GLOBAL:-}" ]; then
+    echo "set PI_GLOBAL to node's global node_modules dir (contains @earendil-works/pi-coding-agent)" >&2
+    exit 2
+fi
+cli="$PI_GLOBAL/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+
+mkdir -p "$agent"
+if ! docker image inspect pi-bg-sandbox:test >/dev/null 2>&1; then
+    docker build -q -t pi-bg-sandbox:test "$here" >/dev/null
+fi
+
+in_container() {
+    docker run --rm \
+        -v "$repo:/work" \
+        -v "$repo/sandbox/probes:/probes:ro" \
+        -v "$agent:/agent" \
+        -v "$PI_GLOBAL:$PI_GLOBAL:ro" \
+        -w /work pi-bg-sandbox:test \
+        sh -lc "ln -sf $cli /usr/local/bin/pi && $1"
+}
+
+probe() {
+    if [ "$1" = handoff ]; then
+        # The handoff probe drives the real subagent runtime, which must be loaded.
+        settings=$(printf '{"extensions":["/probes/handoff.ts"],"packages":["npm:@gotgenes/pi-subagents"]}')
+    else
+        settings=$(printf '{"extensions":["/probes/%s.ts"]}' "$1")
+    fi
+    in_container "printf '%s' '$settings' > /agent/settings.json
+        rm -f /tmp/probe.jsonl
+        ( sleep 430 | timeout 420 pi --mode rpc --session /tmp/s.jsonl --agent-dir /agent --model live-fixture/local --offline --no-mcp --no-context-files > /tmp/pi.log 2>&1 ) &
+        for i in \$(seq 1 410); do grep -q '\"event\":\"done\"' /tmp/probe.jsonl 2>/dev/null && break; sleep 1; done
+        cat /tmp/probe.jsonl 2>/dev/null || tail -5 /tmp/pi.log"
+}
+
+case "$mode" in
+    tests) in_container "npm test" ;;
+    smoke|soak|handoff) probe "$mode" ;;
+    all)
+        in_container "npm test"
+        for p in smoke soak handoff; do
+            echo "=== $p ==="
+            probe "$p"
+        done
+        ;;
+    *)
+        echo "usage: $0 [tests|smoke|soak|handoff|all]" >&2
+        exit 2
+        ;;
+esac
